@@ -1,0 +1,237 @@
+import Foundation
+import Testing
+@testable import MobaMacCore
+
+@Suite("MobaMac Core Unit Tests")
+struct CoreUnitTests {
+    @Test("Quick Connect parses user@host:port, ssh prefix, and IPv6")
+    func quickConnectParsing() {
+        let s1 = SessionConfig.fromQuickConnect("root@10.0.0.5:2222")
+        #expect(s1?.ssh.username == "root")
+        #expect(s1?.ssh.host == "10.0.0.5")
+        #expect(s1?.ssh.port == 2222)
+
+        let s2 = SessionConfig.fromQuickConnect("ssh deploy@web.prod.internal")
+        #expect(s2?.ssh.username == "deploy")
+        #expect(s2?.ssh.host == "web.prod.internal")
+        #expect(s2?.ssh.port == 22)
+
+        let s3 = SessionConfig.fromQuickConnect("admin@[::1]:2022")
+        #expect(s3?.ssh.username == "admin")
+        #expect(s3?.ssh.host == "::1")
+        #expect(s3?.ssh.port == 2022)
+
+        #expect(SessionConfig.fromQuickConnect("   ") == nil)
+    }
+
+    @Test("SessionLibrary and AppSettings persist cleanly to JSON")
+    func sessionPersistenceRoundtrip() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mobamac-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let persistence = SessionPersistence(paths: AppPaths(baseDirectory: tmpDir))
+        let folder = SessionFolder(name: "生产环境")
+        let bastion = SessionConfig(
+            name: "bastion-bj",
+            folderId: folder.id,
+            environmentTag: .network,
+            ssh: SSHOptions(host: "1.2.3.4", port: 2222, username: "ops", authMethod: .privateKey, privateKeyPath: "~/.ssh/id_ed25519")
+        )
+        let web = SessionConfig(
+            name: "prod-web-01",
+            folderId: folder.id,
+            environmentTag: .production,
+            isFavorite: true,
+            ssh: SSHOptions(host: "10.0.1.10", username: "root", authMethod: .password, jumpHost: .linkedSession(bastion.id), legacyCryptoEnabled: true)
+        )
+        let lib = SessionLibrary(folders: [folder], sessions: [bastion, web], recentSessionIds: [web.id])
+        try persistence.saveLibrary(lib)
+
+        let loaded = persistence.loadLibrary()
+        #expect(loaded.folders.count == 1)
+        #expect(loaded.sessions.count == 2)
+        #expect(loaded.sessions[1].ssh.jumpHost == .linkedSession(bastion.id))
+        #expect(loaded.sessions[1].environmentTag == .production)
+        #expect(loaded.recentSessionIds == [web.id])
+
+        var settings = AppSettings()
+        settings.terminalTheme = .dracula
+        settings.fontSize = 15
+        settings.externalEditor = .vscode
+        try persistence.saveSettings(settings)
+        let loadedSettings = persistence.loadSettings()
+        #expect(loadedSettings.terminalTheme == .dracula)
+        #expect(loadedSettings.fontSize == 15)
+        #expect(loadedSettings.externalEditor == .vscode)
+    }
+
+    @Test("SSHConfigParser resolves Include globs, comments, and skips wildcards")
+    func sshConfigParserWithIncludeAndWildcards() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mobamac-sshcfg-\(UUID().uuidString)")
+        let confD = tmpDir.appendingPathComponent("config.d")
+        try FileManager.default.createDirectory(at: confD, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let included = """
+        Host prod-db
+            HostName 10.20.30.40
+            User postgres
+            Port 54322
+            ProxyJump bastion-bj
+            ForwardAgent yes
+        """
+        try included.write(to: confD.appendingPathComponent("prod.conf"), atomically: true, encoding: .utf8)
+
+        let mainConfig = """
+        # Global defaults
+        Include config.d/*.conf
+
+        Host bastion-bj
+            HostName 203.0.113.10 # inline comment
+            User ops
+            IdentityFile "~/.ssh/id_bastion"
+
+        Host *
+            ServerAliveInterval 60
+        """
+        let mainURL = tmpDir.appendingPathComponent("config")
+        try mainConfig.write(to: mainURL, atomically: true, encoding: .utf8)
+
+        let parser = SSHConfigParser()
+        let parsed = parser.parse(fileURL: mainURL)
+        #expect(parsed.count == 2)
+
+        let db = try #require(parsed.first { $0.name == "prod-db" })
+        #expect(db.ssh.host == "10.20.30.40")
+        #expect(db.ssh.username == "postgres")
+        #expect(db.ssh.port == 54322)
+        #expect(db.ssh.jumpHost == .proxyJump("bastion-bj"))
+        #expect(db.ssh.forwardAgent == true)
+        #expect(db.isReadOnlySSHConfig == true)
+
+        let bastion = try #require(parsed.first { $0.name == "bastion-bj" })
+        #expect(bastion.ssh.host == "203.0.113.10")
+        #expect(bastion.ssh.privateKeyPath == "~/.ssh/id_bastion")
+
+        // Deterministic UUID stability across reloads
+        let reparsed = parser.parse(fileURL: mainURL)
+        #expect(parsed.map(\.id) == reparsed.map(\.id))
+    }
+
+    @Test("SSHCommandBuilder creates short ControlPath, linked ProxyJump, legacy algorithms, and SFTP command")
+    func sshCommandBuilderControlPathLengthAndLinkedJump() {
+        let builder = SSHCommandBuilder()
+        let bastion = SessionConfig(
+            name: "bastion",
+            ssh: SSHOptions(host: "bastion.example.com", port: 2222, username: "jump")
+        )
+        let target = SessionConfig(
+            name: "very-long-production-kubernetes-worker-node-hostname-001.internal.corp.example.com",
+            ssh: SSHOptions(
+                host: "very-long-production-kubernetes-worker-node-hostname-001.internal.corp.example.com",
+                port: 2200,
+                username: "deploy",
+                authMethod: .privateKey,
+                privateKeyPath: "~/.ssh/id_ed25519",
+                jumpHost: .linkedSession(bastion.id),
+                forwardAgent: true,
+                legacyCryptoEnabled: true,
+                compression: true
+            )
+        )
+
+        let interactive = builder.buildInteractiveCommand(for: target, allSessions: [bastion, target])
+        #expect(interactive.controlPath.utf8.count < 90)
+        #expect(interactive.arguments.contains("ControlMaster=auto"))
+        #expect(interactive.arguments.contains("ControlPath=\(interactive.controlPath)"))
+        #expect(interactive.arguments.contains("-J"))
+        #expect(interactive.arguments.contains("jump@bastion.example.com:2222"))
+        #expect(interactive.arguments.contains("-A"))
+        #expect(interactive.arguments.contains("-C"))
+        #expect(interactive.arguments.contains(where: { $0.contains("ssh-rsa") }))
+        #expect(interactive.arguments.contains("-l"))
+        #expect(interactive.arguments.contains("deploy"))
+        #expect(interactive.target == "very-long-production-kubernetes-worker-node-hostname-001.internal.corp.example.com")
+
+        let sftp = builder.buildSFTPSubsystemCommand(for: target, allSessions: [bastion, target])
+        #expect(sftp.controlPath == interactive.controlPath)
+        #expect(sftp.arguments.contains("-T"))
+        #expect(sftp.arguments.contains("-s"))
+        #expect(sftp.arguments.last == "sftp")
+    }
+
+    @Test("CWDTracker handles OSC 7, cd commands, ANSI prompts, and vim alternate screen")
+    func cwdTrackerOSC7AndCDAndPrompt() {
+        let tracker = CWDTracker(initialDirectory: "/home/ops", homeDirectory: "/home/ops")
+
+        // OSC 7
+        #expect(tracker.handleOSC7("file://prod-web-01/var/log/nginx") == "/var/log/nginx")
+        #expect(tracker.currentDirectory == "/var/log/nginx")
+
+        // `cd ..`
+        let cdUp = Array("cd ..\r".utf8)[...]
+        #expect(tracker.observeUserInput(cdUp) == "/var/log")
+
+        // `cd ~/apps`
+        let cdHome = Array("cd ~/apps && ls\r".utf8)[...]
+        #expect(tracker.observeUserInput(cdHome) == "/home/ops/apps")
+
+        // Prompt heuristic with ANSI color codes
+        let ansiPrompt = Array("\u{1B}[32mroot@prod-web\u{1B}[0m:\u{1B}[34m/etc/nginx/conf.d\u{1B}[0m# ".utf8)[...]
+        #expect(tracker.observeTerminalOutput(ansiPrompt) == "/etc/nginx/conf.d")
+
+        // Alternate screen suppression (vim)
+        let enterVim = Array("\u{1B}[?1049hroot@prod-web:/tmp# ".utf8)[...]
+        #expect(tracker.observeTerminalOutput(enterVim) == nil)
+        let exitVim = Array("\u{1B}[?1049lroot@prod-web:/opt/app# ".utf8)[...]
+        #expect(tracker.observeTerminalOutput(exitVim) == "/opt/app")
+    }
+
+    @Test("SSHAskPassServer returns Keychain password, falls back on retry, handles host key, rejects bad token")
+    func sshAskPassServerKeychainAndFallback() throws {
+        let store = InMemoryCredentialStore()
+        let sessionId = UUID()
+        try store.saveSecret("top-secret-pass", for: sessionId, kind: .sshPassword)
+
+        let server = try SSHAskPassServer(
+            sessionId: sessionId,
+            sessionName: "test-host",
+            credentialStore: store,
+            interactiveHandler: { request in
+                if request.kind == .hostKeyConfirmation {
+                    return "yes"
+                }
+                return "interactive-fallback-pass"
+            }
+        )
+        defer { server.stop() }
+
+        let first = try SSHAskPassClient.request(
+            socketPath: server.socketPath,
+            token: server.authToken,
+            prompt: "root@10.0.0.1's password: "
+        )
+        #expect(first == "top-secret-pass")
+
+        let second = try SSHAskPassClient.request(
+            socketPath: server.socketPath,
+            token: server.authToken,
+            prompt: "root@10.0.0.1's password: "
+        )
+        #expect(second == "interactive-fallback-pass")
+
+        let hostKey = try SSHAskPassClient.request(
+            socketPath: server.socketPath,
+            token: server.authToken,
+            prompt: "Are you sure you want to continue connecting (yes/no/[fingerprint])?"
+        )
+        #expect(hostKey == "yes")
+
+        let rejected = try SSHAskPassClient.request(
+            socketPath: server.socketPath,
+            token: "wrong-token",
+            prompt: "root@10.0.0.1's password: "
+        )
+        #expect(rejected == nil)
+    }
+}
