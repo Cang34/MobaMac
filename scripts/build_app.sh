@@ -99,8 +99,14 @@ echo "==> Packaged successfully: $APP_BUNDLE"
 
 if [[ "$BUILD_DMG" == true ]]; then
     DMG_PATH="$DIST_DIR/${APP_NAME}-${VERSION}.dmg"
+    DMG_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/mobamac-dmg.XXXXXX")"
+    trap 'rm -rf "$DMG_STAGE"' EXIT
     rm -f "$DMG_PATH"
+    echo "==> Staging DMG with Applications shortcut..."
+    cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+    ln -s /Applications "$DMG_STAGE/Applications"
     echo "==> Creating DMG: $DMG_PATH..."
-    hdiutil create -volname "$APP_NAME" -srcfolder "$APP_BUNDLE" -ov -format UDZO "$DMG_PATH"
+    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+    rm -rf "$DMG_STAGE"
     echo "==> DMG ready: $DMG_PATH"
 fi
