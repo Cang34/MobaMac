@@ -700,9 +700,15 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         }
         remoteMonitorTask?.cancel()
         remoteMonitorTask = Task { [weak self] in
+            // Wait briefly so initial login banners / QR outputs finish cleanly without contending for ControlMaster
+            try? await Task.sleep(for: .milliseconds(1200))
             var consecutiveFailures = 0
             while !Task.isCancelled {
                 guard let self, !self.hasClosed else { return }
+                // If SFTP already detected a restricted firewall/switch CLI banner, skip Linux /proc probing
+                if case .error(let err) = self.sftpModel?.connectionState, err.contains("不支持标准 SFTP") {
+                    return
+                }
                 let isVisibleTab = (self.appState?.selectedTabID == self.workspaceTab?.id)
                 if isVisibleTab {
                     if let snapshot = await probe.sampleOnce(), !Task.isCancelled {

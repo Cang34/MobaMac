@@ -31,8 +31,16 @@ struct HomeDashboardView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("MobaMac")
-                                .font(.system(size: 22, weight: .bold))
+                            HStack(spacing: 8) {
+                                Text("MobaMac")
+                                    .font(.system(size: 22, weight: .bold))
+                                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1")")
+                                    .font(.caption.monospaced().weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
+                            }
                             Text("macOS 原生全能终端与运维工作台 · SSH + 原生 SFTP 自动跟随")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)

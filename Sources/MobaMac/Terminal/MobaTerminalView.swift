@@ -81,20 +81,31 @@ public final class MobaTerminalView: TerminalView {
     private var cachedBackgroundColor: NSColor = .black
     private var cachedForegroundColor: NSColor = .white
 
+    private var hasAttemptedMetalEnable = false
+
     public override init(frame: CGRect) {
         super.init(frame: frame)
         self.wantsLayer = true
         self.scrollerStyle = .overlay
         self.allowMouseReporting = true
 
-        // Enable Apple Silicon Metal GPU renderer with per-row caching (falls back gracefully to CoreGraphics if unavailable).
-        // Prevents CPU redraw bottlenecks on dense ANSI/block-glyph screens such as terminal QR codes or htop.
-        try? self.setUseMetal(true)
-
         ghostOverlay.wantsLayer = true
         ghostOverlay.layer?.zPosition = 50
         ghostOverlay.isHidden = true
         addSubview(ghostOverlay)
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && !hasAttemptedMetalEnable {
+            hasAttemptedMetalEnable = true
+            // Enable Apple Silicon Metal GPU renderer once attached to an NSWindow
+            // so CAMetalLayer binds directly without an extra tear-down/rebind cycle.
+            try? self.setUseMetal(true)
+            if isUsingMetalRenderer {
+                self.layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -113,7 +124,11 @@ public final class MobaTerminalView: TerminalView {
         if palette.ansi.count == 16 {
             self.installColors(palette.ansi.map(\.swiftTermColor))
         }
-        self.layer?.backgroundColor = bg.cgColor
+        if !isUsingMetalRenderer {
+            self.layer?.backgroundColor = bg.cgColor
+        } else {
+            self.layer?.backgroundColor = NSColor.clear.cgColor
+        }
         ghostOverlay.foregroundColor = fg
         ghostOverlay.backgroundColor = bg
         ghostOverlay.needsDisplay = true

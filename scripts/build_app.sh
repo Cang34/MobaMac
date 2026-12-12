@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MobaMac"
-VERSION="1.0.0"
-BUILD_NUM="1"
+VERSION="1.0.1"
+BUILD_NUM="2"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 BUILD_DMG=false
