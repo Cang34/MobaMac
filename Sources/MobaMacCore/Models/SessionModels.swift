@@ -99,6 +99,29 @@ public enum SSHAuthMethod: String, Codable, CaseIterable, Sendable, Identifiable
     }
 }
 
+public enum PasswordAuthPolicy: String, Codable, CaseIterable, Sendable, Identifiable {
+    /// Verify macOS Touch ID / local login password once, then auto-fill Keychain password during the unlock window.
+    case cachedAfterLocalAuth
+    /// Never auto-fill from Keychain; always require entering the SSH password on every new connection.
+    case alwaysPrompt
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .cachedAfterLocalAuth: return "校验一次本机密码后一段时间内免输"
+        case .alwaysPrompt: return "每次连接都手动输入密码"
+        }
+    }
+
+    public var shortTag: String {
+        switch self {
+        case .cachedAfterLocalAuth: return "本机校验免密"
+        case .alwaysPrompt: return "每次输密"
+        }
+    }
+}
+
 public enum JumpHostMode: Codable, Equatable, Hashable, Sendable {
     case none
     case proxyJump(String)
@@ -147,6 +170,7 @@ public struct SSHOptions: Codable, Equatable, Hashable, Sendable {
     public var port: Int
     public var username: String
     public var authMethod: SSHAuthMethod
+    public var passwordPolicy: PasswordAuthPolicy
     public var privateKeyPath: String
     public var jumpHost: JumpHostMode
     public var forwardAgent: Bool
@@ -164,6 +188,7 @@ public struct SSHOptions: Codable, Equatable, Hashable, Sendable {
         port: Int = 22,
         username: String = "",
         authMethod: SSHAuthMethod = .sshAgent,
+        passwordPolicy: PasswordAuthPolicy = .cachedAfterLocalAuth,
         privateKeyPath: String = "",
         jumpHost: JumpHostMode = .none,
         forwardAgent: Bool = false,
@@ -180,6 +205,7 @@ public struct SSHOptions: Codable, Equatable, Hashable, Sendable {
         self.port = port
         self.username = username
         self.authMethod = authMethod
+        self.passwordPolicy = passwordPolicy
         self.privateKeyPath = privateKeyPath
         self.jumpHost = jumpHost
         self.forwardAgent = forwardAgent
@@ -191,6 +217,33 @@ public struct SSHOptions: Codable, Equatable, Hashable, Sendable {
         self.sftpInitialPath = sftpInitialPath
         self.sshConfigHostAlias = sshConfigHostAlias
         self.proxyCommand = proxyCommand
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case host, port, username, authMethod, passwordPolicy, privateKeyPath
+        case jumpHost, forwardAgent, legacyCryptoEnabled, compression
+        case serverAliveInterval, startupCommand, extraArguments, sftpInitialPath
+        case sshConfigHostAlias, proxyCommand
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        self.port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        self.authMethod = try c.decodeIfPresent(SSHAuthMethod.self, forKey: .authMethod) ?? .sshAgent
+        self.passwordPolicy = try c.decodeIfPresent(PasswordAuthPolicy.self, forKey: .passwordPolicy) ?? .cachedAfterLocalAuth
+        self.privateKeyPath = try c.decodeIfPresent(String.self, forKey: .privateKeyPath) ?? ""
+        self.jumpHost = try c.decodeIfPresent(JumpHostMode.self, forKey: .jumpHost) ?? .none
+        self.forwardAgent = try c.decodeIfPresent(Bool.self, forKey: .forwardAgent) ?? false
+        self.legacyCryptoEnabled = try c.decodeIfPresent(Bool.self, forKey: .legacyCryptoEnabled) ?? false
+        self.compression = try c.decodeIfPresent(Bool.self, forKey: .compression) ?? false
+        self.serverAliveInterval = try c.decodeIfPresent(Int.self, forKey: .serverAliveInterval) ?? 30
+        self.startupCommand = try c.decodeIfPresent(String.self, forKey: .startupCommand) ?? ""
+        self.extraArguments = try c.decodeIfPresent(String.self, forKey: .extraArguments) ?? ""
+        self.sftpInitialPath = try c.decodeIfPresent(String.self, forKey: .sftpInitialPath) ?? ""
+        self.sshConfigHostAlias = try c.decodeIfPresent(String.self, forKey: .sshConfigHostAlias)
+        self.proxyCommand = try c.decodeIfPresent(String.self, forKey: .proxyCommand)
     }
 
     public var displayTarget: String {

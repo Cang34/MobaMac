@@ -71,6 +71,7 @@ public actor SSHTunnelManager {
         session: SessionConfig,
         allSessions: [SessionConfig],
         credentialStore: CredentialStore,
+        localAuthAuthorizer: (@Sendable () async -> Bool)? = nil,
         interactivePromptHandler: SSHAskPassServer.InteractivePromptHandler?,
         onUpdate: @escaping StatusCallback
     ) {
@@ -98,6 +99,8 @@ public actor SSHTunnelManager {
                     sessionId: session.id,
                     sessionName: "\(session.name) [隧道]",
                     credentialStore: credentialStore,
+                    passwordPolicy: session.ssh.passwordPolicy,
+                    localAuthAuthorizer: localAuthAuthorizer,
                     interactiveHandler: interactivePromptHandler
                 ) {
                     askPass = server

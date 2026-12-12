@@ -395,6 +395,22 @@ struct SessionTreeSidebarView: View {
                     Label("编辑会话...", systemImage: "pencil")
                 }
 
+                if session.protocolType == .ssh && session.ssh.authMethod == .password {
+                    Menu("密码策略（当前：\(session.ssh.passwordPolicy.shortTag)）") {
+                        ForEach(PasswordAuthPolicy.allCases) { policy in
+                            Button {
+                                appState.updateSessionPasswordPolicy(session, policy: policy)
+                            } label: {
+                                if session.ssh.passwordPolicy == policy {
+                                    Label(policy.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(policy.displayName)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Button {
                     appState.toggleFavorite(session)
                 } label: {

@@ -31,7 +31,7 @@ public enum TerminalConnectionStatus: Equatable {
 @MainActor
 public final class TerminalTabController: NSObject, ObservableObject, Identifiable {
     public let id: UUID
-    public let session: SessionConfig
+    public private(set) var session: SessionConfig
     @Published public var title: String
     @Published public var status: TerminalConnectionStatus = .connecting
     @Published public var currentDirectory: String = ""
@@ -150,9 +150,15 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     public func reconnect() {
-        stopTransports(closeControlMaster: false)
+        // Reload latest session config (e.g. if user updated password policy or options in SessionEditor!)
+        if let latest = appState?.allSessions.first(where: { $0.id == session.id }) {
+            self.session = latest
+            self.title = latest.name
+        }
+        let closeMaster = (session.protocolType == .ssh && session.ssh.authMethod == .password && session.ssh.passwordPolicy == .alwaysPrompt)
+        stopTransports(closeControlMaster: closeMaster)
         if session.protocolType.usesTerminalView {
-            terminalView.feed(text: "\r\n\u{1B}[90m──────── 重新连接 \(session.name) ────────\u{1B}[0m\r\n")
+            terminalView.feed(text: "\r\n\u{1B}[90m──────── 正在重新连接 \(session.name)... ────────\u{1B}[0m\r\n")
         }
         start()
     }
@@ -494,12 +500,19 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         self.sshSpec = spec
 
         var envDict = mergedBaseEnvironment()
+        let effectivePolicy = session.ssh.passwordPolicy
+        let currentSessionName = session.name
 
         do {
             let askPass = try SSHAskPassServer(
                 sessionId: session.id,
                 sessionName: session.name,
                 credentialStore: appState.credentialStore,
+                passwordPolicy: effectivePolicy,
+                localAuthAuthorizer: { [weak appState] in
+                    guard let appState else { return false }
+                    return await appState.authorizeLocalVault(for: currentSessionName)
+                },
                 interactiveHandler: { [weak appState] request in
                     guard let appState else { return nil }
                     return await appState.requestInteractiveSSHPrompt(request)
@@ -513,7 +526,11 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             terminalView.feed(text: "\u{1B}[33m[MobaMac 警告]\u{1B}[0m AskPass 初始化失败（回退为终端交互认证）：\(error.localizedDescription)\r\n")
         }
 
-        let sftpSpec = builder.buildSFTPSubsystemCommand(for: session, allSessions: allSessions)
+        let sftpSpec = builder.buildSFTPSubsystemCommand(
+            for: session,
+            allSessions: allSessions,
+            controlPath: spec.controlPath
+        )
         let sftpVM = SFTPBrowserViewModel(
             tabId: id,
             session: session,
@@ -816,7 +833,7 @@ extension TerminalTabController: @preconcurrency LocalProcessDelegate {
         let decodedExit: Int32 = ((rawStatus & 0x7f) == 0) ? ((rawStatus >> 8) & 0xff) : rawStatus
         status = .disconnected(decodedExit)
         if !hasClosed {
-            terminalView.feed(text: "\r\n\u{1B}[90m[进程已退出，状态码: \(decodedExit)]\u{1B}[0m\r\n")
+            terminalView.feed(text: "\r\n\u{1B}[90m[会话已断开 (状态码 \(decodedExit)) — 按 R 键或回车立即重连，⌘W 关闭标签]\u{1B}[0m\r\n")
         }
         sftpModel?.disconnect()
     }
@@ -869,6 +886,19 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
     }
 
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        // When session is disconnected or timed out, pressing `R` / `r` or `Enter` immediately reconnects!
+        switch status {
+        case .disconnected, .error:
+            if data.count == 1, let key = data.first {
+                if key == 0x72 || key == 0x52 || key == 0x0D || key == 0x0A { // 'r', 'R', CR, LF
+                    reconnect()
+                }
+            }
+            return
+        case .connecting, .connected:
+            break
+        }
+
         // Record into active Macro if user is recording
         appState?.recordMacroBytesIfNeeded(Data(data))
 

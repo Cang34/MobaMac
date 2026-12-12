@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.1.dmg`，Apple Silicon, macOS 14+）：
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.2.dmg`，Apple Silicon, macOS 14+）：
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -51,6 +51,7 @@ xattr -cr /Applications/MobaMac.app
 | `⌘⇧M` | 开启 / 关闭 MultiExec 同步广播 |
 | `⌘F` | 终端内查找（支持正则） |
 | `⌘\` / `⌘⇧T` | 显示/隐藏左侧边栏 / 右侧效率抽屉 |
+| `R` / `↩`（断开时） | 会话超时或断开后直接按 `R` 或回车立即重连（连接中可用 `⌘⇧R` 强制重连） |
 | `⌘W` | 关闭当前窗格或标签 |
 | `⌘,` | 打开偏好设置 |
 

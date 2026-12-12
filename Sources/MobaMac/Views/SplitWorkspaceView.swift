@@ -317,15 +317,18 @@ private struct PaneCellView: View {
 
             Divider()
 
-            // Disconnected / Error Banner
+            // Disconnected / Timeout / Error Banner
             if !isAlive {
                 HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: "bolt.slash.circle.fill")
                         .foregroundStyle(.orange)
                     Text(controller.status.label)
-                        .font(.system(size: 12))
+                        .font(.system(size: 12, weight: .medium))
+                    Text("· 按 R 键或回车立即重连")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    Button("重新连接") {
+                    Button("重新连接 (R)") {
                         controller.reconnect()
                     }
                     .buttonStyle(.borderedProminent)

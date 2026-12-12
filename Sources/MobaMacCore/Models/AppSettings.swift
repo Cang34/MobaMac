@@ -304,6 +304,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var remoteMonitorEnabled: Bool
     public var rightDrawerTab: RightDrawerTab
 
+    // Security: Local auth unlock window for cached Keychain SSH passwords
+    public var passwordUnlockDuration: PasswordUnlockDuration
+
     // Phase 3 settings
     public var commandIntelligenceEnabled: Bool
     public var highRiskGuardForProductionOnly: Bool
@@ -333,6 +336,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         syntaxHighlightEnabled: Bool = true,
         remoteMonitorEnabled: Bool = true,
         rightDrawerTab: RightDrawerTab = .snippets,
+        passwordUnlockDuration: PasswordUnlockDuration = .minutes30,
         commandIntelligenceEnabled: Bool = true,
         highRiskGuardForProductionOnly: Bool = false,
         aiEnabled: Bool = false,
@@ -358,6 +362,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.syntaxHighlightEnabled = syntaxHighlightEnabled
         self.remoteMonitorEnabled = remoteMonitorEnabled
         self.rightDrawerTab = rightDrawerTab
+        self.passwordUnlockDuration = passwordUnlockDuration
         self.commandIntelligenceEnabled = commandIntelligenceEnabled
         self.highRiskGuardForProductionOnly = highRiskGuardForProductionOnly
         self.aiEnabled = aiEnabled
@@ -370,7 +375,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case fontFamily, fontSize, scrollbackLines, copyOnSelect, rightClickPaste
         case optionAsMeta, bellAudible, sftpAutoFollow, sftpShowHiddenFiles
         case externalEditor, customEditorPath, sidebarMode
-        case syntaxHighlightEnabled, remoteMonitorEnabled, rightDrawerTab
+        case syntaxHighlightEnabled, remoteMonitorEnabled, rightDrawerTab, passwordUnlockDuration
         case commandIntelligenceEnabled, highRiskGuardForProductionOnly
         case aiEnabled, aiBaseURL, aiModel
     }
@@ -397,6 +402,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.syntaxHighlightEnabled = try c.decodeIfPresent(Bool.self, forKey: .syntaxHighlightEnabled) ?? d.syntaxHighlightEnabled
         self.remoteMonitorEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteMonitorEnabled) ?? d.remoteMonitorEnabled
         self.rightDrawerTab = try c.decodeIfPresent(RightDrawerTab.self, forKey: .rightDrawerTab) ?? d.rightDrawerTab
+        self.passwordUnlockDuration = try c.decodeIfPresent(PasswordUnlockDuration.self, forKey: .passwordUnlockDuration) ?? d.passwordUnlockDuration
         self.commandIntelligenceEnabled = try c.decodeIfPresent(Bool.self, forKey: .commandIntelligenceEnabled) ?? d.commandIntelligenceEnabled
         self.highRiskGuardForProductionOnly = try c.decodeIfPresent(Bool.self, forKey: .highRiskGuardForProductionOnly) ?? d.highRiskGuardForProductionOnly
         self.aiEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiEnabled) ?? d.aiEnabled

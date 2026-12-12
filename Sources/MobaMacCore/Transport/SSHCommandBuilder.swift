@@ -23,12 +23,16 @@ public struct SSHCommandBuilder: Sendable {
     }
 
     /// Computes a short deterministic ControlPath under `/tmp` that stays well within macOS's 104-byte `sun_path` limit.
-    public func controlPath(for session: SessionConfig) -> String {
-        let key: String
+    /// When `connectionNonce` is supplied (e.g. for `alwaysPrompt` password policy), each launch gets an isolated socket.
+    public func controlPath(for session: SessionConfig, connectionNonce: String? = nil) -> String {
+        var key: String
         if let alias = session.ssh.sshConfigHostAlias, !alias.isEmpty, session.isReadOnlySSHConfig {
             key = "alias:\(alias)"
         } else {
             key = "\(session.id.uuidString):\(session.ssh.username)@\(session.ssh.host):\(session.ssh.port)"
+        }
+        if let connectionNonce, !connectionNonce.isEmpty {
+            key += ":\(connectionNonce)"
         }
         let hashHex = Self.fnv1a64Hex(key)
         return "/tmp/mm-\(getuid())-\(hashHex).sock"
@@ -89,9 +93,10 @@ public struct SSHCommandBuilder: Sendable {
         let ssh = session.ssh
 
         if enableControlMaster {
+            let persistValue = (ssh.authMethod == .password && ssh.passwordPolicy == .alwaysPrompt) ? "no" : "10m"
             args.append(contentsOf: ["-o", "ControlMaster=auto"])
             args.append(contentsOf: ["-o", "ControlPath=\(controlPath)"])
-            args.append(contentsOf: ["-o", "ControlPersist=10m"])
+            args.append(contentsOf: ["-o", "ControlPersist=\(persistValue)"])
         }
 
         if ssh.serverAliveInterval > 0 {
@@ -161,9 +166,12 @@ public struct SSHCommandBuilder: Sendable {
 
     public func buildInteractiveCommand(
         for session: SessionConfig,
-        allSessions: [SessionConfig] = []
+        allSessions: [SessionConfig] = [],
+        connectionNonce: String? = nil
     ) -> SSHLaunchSpec {
-        let sock = controlPath(for: session)
+        let shouldIsolate = (session.ssh.authMethod == .password && session.ssh.passwordPolicy == .alwaysPrompt)
+        let effectiveNonce = shouldIsolate ? (connectionNonce ?? UUID().uuidString) : nil
+        let sock = controlPath(for: session, connectionNonce: effectiveNonce)
         let (opts, target) = commonOptions(
             for: session,
             allSessions: allSessions,

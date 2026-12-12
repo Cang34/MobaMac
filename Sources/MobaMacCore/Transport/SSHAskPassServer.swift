@@ -15,13 +15,15 @@ public struct SSHPromptRequest: Sendable, Identifiable {
     public let prompt: String
     public let kind: SSHPromptKind
     public let isSecret: Bool
+    public let allowSaveToKeychain: Bool
 
     public init(
         id: UUID = UUID(),
         sessionId: UUID,
         sessionName: String,
         prompt: String,
-        kind: SSHPromptKind
+        kind: SSHPromptKind,
+        allowSaveToKeychain: Bool = true
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -29,6 +31,7 @@ public struct SSHPromptRequest: Sendable, Identifiable {
         self.prompt = prompt
         self.kind = kind
         self.isSecret = (kind == .password || kind == .keyPassphrase)
+        self.allowSaveToKeychain = allowSaveToKeychain
     }
 
     public static func classify(prompt: String) -> SSHPromptKind {
@@ -78,6 +81,8 @@ public final class SSHAskPassServer: @unchecked Sendable {
     private let sessionId: UUID
     private let sessionName: String
     private let credentialStore: CredentialStore
+    private let passwordPolicy: PasswordAuthPolicy
+    private let localAuthAuthorizer: (@Sendable () async -> Bool)?
     private let interactiveHandler: InteractivePromptHandler?
 
     private var serverFD: Int32 = -1
@@ -92,12 +97,16 @@ public final class SSHAskPassServer: @unchecked Sendable {
         sessionId: UUID,
         sessionName: String,
         credentialStore: CredentialStore = KeychainService.shared,
+        passwordPolicy: PasswordAuthPolicy = .cachedAfterLocalAuth,
+        localAuthAuthorizer: (@Sendable () async -> Bool)? = nil,
         executablePath: String? = nil,
         interactiveHandler: InteractivePromptHandler? = nil
     ) throws {
         self.sessionId = sessionId
         self.sessionName = sessionName
         self.credentialStore = credentialStore
+        self.passwordPolicy = passwordPolicy
+        self.localAuthAuthorizer = localAuthAuthorizer
         self.interactiveHandler = interactiveHandler
 
         let shortID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
@@ -256,17 +265,19 @@ public final class SSHAskPassServer: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let kind = SSHPromptRequest.classify(prompt: prompt)
 
-        if let stored = resolveStoredCredential(kind: kind) {
+        if let stored = await resolveStoredCredential(kind: kind) {
             Self.writeString("OK:\(stored)\n", to: fd)
             return
         }
 
         if let handler = interactiveHandler {
+            let allowSave = (kind == .password) ? (passwordPolicy != .alwaysPrompt) : true
             let request = SSHPromptRequest(
                 sessionId: sessionId,
                 sessionName: sessionName,
                 prompt: prompt,
-                kind: kind
+                kind: kind,
+                allowSaveToKeychain: allowSave
             )
             if let answer = await handler(request) {
                 Self.writeString("OK:\(answer)\n", to: fd)
@@ -277,28 +288,43 @@ public final class SSHAskPassServer: @unchecked Sendable {
         Self.writeString("CANCEL\n", to: fd)
     }
 
-    private func resolveStoredCredential(kind: SSHPromptKind) -> String? {
+    private func resolveStoredCredential(kind: SSHPromptKind) async -> String? {
         switch kind {
         case .password:
+            guard passwordPolicy != .alwaysPrompt else {
+                return nil
+            }
             let attempt: Int = stateLock.withLock {
                 let current = passwordAttempts
                 passwordAttempts += 1
                 return current
             }
-            if attempt == 0 {
-                return credentialStore.loadSecret(for: sessionId, kind: .sshPassword)
+            guard attempt == 0,
+                  let secret = credentialStore.loadSecret(for: sessionId, kind: .sshPassword),
+                  !secret.isEmpty else {
+                return nil
             }
-            return nil
+            if let authorizer = localAuthAuthorizer {
+                let unlocked = await authorizer()
+                guard unlocked else { return nil }
+            }
+            return secret
         case .keyPassphrase:
             let attempt: Int = stateLock.withLock {
                 let current = passphraseAttempts
                 passphraseAttempts += 1
                 return current
             }
-            if attempt == 0 {
-                return credentialStore.loadSecret(for: sessionId, kind: .sshKeyPassphrase)
+            guard attempt == 0,
+                  let secret = credentialStore.loadSecret(for: sessionId, kind: .sshKeyPassphrase),
+                  !secret.isEmpty else {
+                return nil
             }
-            return nil
+            if let authorizer = localAuthAuthorizer {
+                let unlocked = await authorizer()
+                guard unlocked else { return nil }
+            }
+            return secret
         case .hostKeyConfirmation, .generic:
             return nil
         }

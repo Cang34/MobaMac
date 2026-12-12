@@ -20,6 +20,7 @@ struct SessionEditorSheet: View {
     @State private var port: String = "22"
     @State private var username: String = "root"
     @State private var authMethod: SSHAuthMethod = .password
+    @State private var passwordPolicy: PasswordAuthPolicy = .cachedAfterLocalAuth
     @State private var privateKeyPath: String = ""
     @State private var passwordInput: String = ""
     @State private var passphraseInput: String = ""
@@ -182,18 +183,40 @@ struct SessionEditorSheet: View {
             }
 
             if authMethod == .password {
-                HStack {
-                    SecureField(
-                        hasStoredPassword && !clearStoredPassword ? "已保存在 Keychain（留空保持不变）" : "登录密码（存入 macOS Keychain）",
-                        text: $passwordInput
-                    )
-                    if hasStoredPassword && !clearStoredPassword {
-                        Button("清除") {
-                            clearStoredPassword = true
-                            passwordInput = ""
-                        }
-                        .controlSize(.small)
+                Picker("密码使用方式", selection: $passwordPolicy) {
+                    ForEach(PasswordAuthPolicy.allCases) { policy in
+                        Text(policy.displayName).tag(policy)
                     }
+                }
+
+                if passwordPolicy == .cachedAfterLocalAuth {
+                    HStack {
+                        SecureField(
+                            hasStoredPassword && !clearStoredPassword ? "已保存在 Keychain（留空保持不变）" : "登录密码（存入 macOS Keychain）",
+                            text: $passwordInput
+                        )
+                        if hasStoredPassword && !clearStoredPassword {
+                            Button("清除") {
+                                clearStoredPassword = true
+                                passwordInput = ""
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    Picker("本机校验免密有效期", selection: $appState.settings.passwordUnlockDuration) {
+                        ForEach(PasswordUnlockDuration.allCases) { dur in
+                            Text(dur.displayName).tag(dur)
+                        }
+                    }
+
+                    Text("首次连接时验证一次 Mac 本机密码或触控 ID，在有效期内连接免密托管的主机均无需重复输入密码。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("每次建立新连接或重连时都需要手动输入密码，不在本机保存密码。", systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } else if authMethod == .privateKey {
                 HStack {
@@ -392,6 +415,7 @@ struct SessionEditorSheet: View {
             port = String(session.ssh.port)
             username = session.ssh.username
             authMethod = session.ssh.authMethod
+            passwordPolicy = session.ssh.passwordPolicy
             privateKeyPath = session.ssh.privateKeyPath
             forwardAgent = session.ssh.forwardAgent
             legacyCryptoEnabled = session.ssh.legacyCryptoEnabled
@@ -514,6 +538,7 @@ struct SessionEditorSheet: View {
                 port: Int(port) ?? 22,
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                 authMethod: authMethod,
+                passwordPolicy: passwordPolicy,
                 privateKeyPath: privateKeyPath.trimmingCharacters(in: .whitespacesAndNewlines),
                 jumpHost: resolvedJump,
                 forwardAgent: forwardAgent,

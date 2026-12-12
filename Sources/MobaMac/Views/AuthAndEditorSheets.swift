@@ -66,9 +66,15 @@ struct SSHAuthPromptSheet: View {
                 }
 
                 if prompt.request.kind == .password || prompt.request.kind == .keyPassphrase {
-                    Toggle("保存到 macOS Keychain（下次自动登录）", isOn: $saveToKeychain)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 12))
+                    if prompt.request.allowSaveToKeychain {
+                        Toggle("保存到 macOS Keychain（本机校验一次后一段时间内免输）", isOn: $saveToKeychain)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                    } else {
+                        Label("该主机已设为「每次手动输入密码」，不会在本机保存", systemImage: "lock.shield")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 HStack {
@@ -89,12 +95,14 @@ struct SSHAuthPromptSheet: View {
         .padding(20)
         .frame(width: 460)
         .onAppear {
+            saveToKeychain = prompt.request.allowSaveToKeychain
             isFieldFocused = true
         }
     }
 
     private func submitSecret() {
-        appState.submitAuthPromptResponse(inputValue, saveToKeychain: saveToKeychain)
+        let shouldSave = prompt.request.allowSaveToKeychain && saveToKeychain
+        appState.submitAuthPromptResponse(inputValue, saveToKeychain: shouldSave)
     }
 
     private var headerTitle: String {

@@ -234,4 +234,99 @@ struct CoreUnitTests {
         )
         #expect(rejected == nil)
     }
+
+    @Test("LocalAuthVault caches local unlock window, expires properly, and locks on demand")
+    func localAuthVaultWindowAndLocking() async {
+        final class MockEvaluator: LocalAuthEvaluating, @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            var shouldSucceed = true
+            func authenticateUser(reason: String) async -> Bool {
+                lock.withLock { count += 1; return shouldSucceed }
+            }
+        }
+
+        let eval = MockEvaluator()
+        let vault = LocalAuthVault(evaluator: eval)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let r1 = await vault.ensureUnlocked(duration: .minutes15, now: t0)
+        #expect(r1 == true)
+        #expect(eval.count == 1)
+
+        // Within 15 min window: no second prompt
+        let r2 = await vault.ensureUnlocked(duration: .minutes15, now: t0.addingTimeInterval(600))
+        #expect(r2 == true)
+        #expect(eval.count == 1)
+
+        // After expiration: re-prompts
+        let r3 = await vault.ensureUnlocked(duration: .minutes15, now: t0.addingTimeInterval(1000))
+        #expect(r3 == true)
+        #expect(eval.count == 2)
+
+        // Manual lock forces re-auth immediately
+        await vault.lockNow()
+        #expect(await vault.isCurrentlyUnlocked(now: t0.addingTimeInterval(1005)) == false)
+        let r4 = await vault.ensureUnlocked(duration: .untilAppQuit, now: t0.addingTimeInterval(1005))
+        #expect(r4 == true)
+        #expect(eval.count == 3)
+        #expect(await vault.isCurrentlyUnlocked(now: t0.addingTimeInterval(999_999)) == true)
+    }
+
+    @Test("PasswordAuthPolicy enforces alwaysPrompt (no Keychain auto-fill, ControlPersist=no) vs cachedAfterLocalAuth")
+    func passwordAuthPolicies() throws {
+        let store = InMemoryCredentialStore()
+        let sessionId = UUID()
+        try store.saveSecret("saved-secret", for: sessionId, kind: .sshPassword)
+
+        // 1. alwaysPrompt NEVER returns Keychain secret and marks allowSaveToKeychain = false
+        let alwaysServer = try SSHAskPassServer(
+            sessionId: sessionId,
+            sessionName: "strict-prod",
+            credentialStore: store,
+            passwordPolicy: .alwaysPrompt,
+            interactiveHandler: { req in
+                #expect(req.allowSaveToKeychain == false)
+                return "manual-typed-pass"
+            }
+        )
+        defer { alwaysServer.stop() }
+        let manual = try SSHAskPassClient.request(
+            socketPath: alwaysServer.socketPath,
+            token: alwaysServer.authToken,
+            prompt: "root@prod's password: "
+        )
+        #expect(manual == "manual-typed-pass")
+
+        // 2. cachedAfterLocalAuth falls back to interactive prompt if local Mac auth is cancelled
+        let deniedLocalAuthServer = try SSHAskPassServer(
+            sessionId: sessionId,
+            sessionName: "cached-host",
+            credentialStore: store,
+            passwordPolicy: .cachedAfterLocalAuth,
+            localAuthAuthorizer: { false },
+            interactiveHandler: { req in
+                #expect(req.allowSaveToKeychain == true)
+                return "fallback-after-touchid-cancel"
+            }
+        )
+        defer { deniedLocalAuthServer.stop() }
+        let afterCancel = try SSHAskPassClient.request(
+            socketPath: deniedLocalAuthServer.socketPath,
+            token: deniedLocalAuthServer.authToken,
+            prompt: "root@cached's password: "
+        )
+        #expect(afterCancel == "fallback-after-touchid-cancel")
+
+        // 3. SSHCommandBuilder sets ControlPersist=no and isolates ControlPath for alwaysPrompt
+        let builder = SSHCommandBuilder()
+        let strictSession = SessionConfig(
+            name: "strict",
+            ssh: SSHOptions(host: "10.0.0.9", username: "admin", authMethod: .password, passwordPolicy: .alwaysPrompt)
+        )
+        let launch1 = builder.buildInteractiveCommand(for: strictSession)
+        let launch2 = builder.buildInteractiveCommand(for: strictSession)
+        #expect(launch1.arguments.contains("ControlPersist=no"))
+        #expect(launch1.controlPath != launch2.controlPath)
+    }
 }

@@ -106,10 +106,13 @@ public final class AppState: ObservableObject {
     public let persistence: SessionPersistence
     public let productivityPersistence: ProductivityPersistence
     public let credentialStore: CredentialStore
+    public let localAuthVault = LocalAuthVault()
     public let commandHistoryStore: CommandHistoryStore
     public let tunnelManager = SSHTunnelManager()
     public let aiService = AIAssistantService()
     public let rdpLauncher = RDPLauncher()
+
+    @Published public var isCredentialVaultUnlocked: Bool = false
 
     @Published public var library: SessionLibrary
     @Published public var productivity: ProductivityLibrary
@@ -245,7 +248,7 @@ public final class AppState: ObservableObject {
             library.sessions.append(updated)
         }
 
-        if clearPassword {
+        if clearPassword || (updated.protocolType == .ssh && updated.ssh.authMethod == .password && updated.ssh.passwordPolicy == .alwaysPrompt) {
             credentialStore.deleteSecret(for: updated.id, kind: .sshPassword)
         } else if let password, !password.isEmpty {
             try? credentialStore.saveSecret(password, for: updated.id, kind: .sshPassword)
@@ -301,6 +304,34 @@ public final class AppState: ObservableObject {
         guard let idx = library.sessions.firstIndex(where: { $0.id == session.id }) else { return }
         library.sessions[idx].isFavorite.toggle()
         persistLibrary()
+    }
+
+    public func updateSessionPasswordPolicy(_ session: SessionConfig, policy: PasswordAuthPolicy) {
+        guard let idx = library.sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        library.sessions[idx].ssh.passwordPolicy = policy
+        library.sessions[idx].updatedAt = Date()
+        if policy == .alwaysPrompt {
+            credentialStore.deleteSecret(for: session.id, kind: .sshPassword)
+        }
+        persistLibrary()
+        showToast("已将「\(session.name)」密码策略切换为：\(policy.shortTag)", style: .info)
+    }
+
+    public func authorizeLocalVault(for sessionName: String) async -> Bool {
+        let duration = settings.passwordUnlockDuration
+        let reason = "验证本机密码或触控 ID，以自动填充「\(sessionName)」的登录密码（\(duration.displayName)内免重复验证）"
+        let ok = await localAuthVault.ensureUnlocked(duration: duration, reason: reason)
+        isCredentialVaultUnlocked = await localAuthVault.isCurrentlyUnlocked()
+        return ok
+    }
+
+    public func lockCredentialVaultNow() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.localAuthVault.lockNow()
+            self.isCredentialVaultUnlocked = false
+            self.showToast("已锁定本机免密凭据，下次连接将重新校验本机密码", style: .info)
+        }
     }
 
     public func moveSession(id sessionId: UUID, toFolder folderId: UUID?) {
@@ -603,6 +634,10 @@ public final class AppState: ObservableObject {
                 session: session,
                 allSessions: all,
                 credentialStore: creds,
+                localAuthAuthorizer: { [weak self] in
+                    guard let self else { return false }
+                    return await self.authorizeLocalVault(for: session.name)
+                },
                 interactivePromptHandler: { [weak self] req in
                     guard let self else { return nil }
                     return await self.requestInteractiveSSHPrompt(req)
