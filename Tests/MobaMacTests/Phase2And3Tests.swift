@@ -64,6 +64,15 @@ struct Phase2And3Tests {
         let afterVimOut = String(decoding: engine.process(Array(exitVim.utf8)[...]), as: UTF8.self)
         #expect(engine.isInAlternateScreen == false)
         #expect(afterVimOut.contains("38;2;"))
+
+        // 4. Dense ANSI + Unicode QR code burst (50 rows x 90 cols) processes rapidly with zero lag
+        let qrRow = String(repeating: "\u{1B}[47m\u{1B}[30m▀▄█ ", count: 24) + "\u{1B}[0m\r\n"
+        let qrPayload = Array(String(repeating: qrRow, count: 50).utf8)
+        let start = CFAbsoluteTimeGetCurrent()
+        let qrOut = engine.process(qrPayload[...])
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        #expect(qrOut.count == qrPayload.count)
+        #expect(elapsedMs < 50.0)
     }
 
     // MARK: - Remote Monitor Parser

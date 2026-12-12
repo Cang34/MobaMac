@@ -68,6 +68,7 @@ public final class MobaTerminalView: TerminalView {
     public var onRequestClear: (() -> Void)?
     public var onCopyToast: ((String) -> Void)?
     public var onAskAIExplainSelection: ((String) -> Void)?
+    public var onMouseDownFocus: (() -> Void)?
 
     // Inline Fish-style ghost text callbacks
     public var onAcceptGhostFull: (() -> Void)?
@@ -85,6 +86,12 @@ public final class MobaTerminalView: TerminalView {
         self.scrollerStyle = .overlay
         self.allowMouseReporting = true
 
+        // Enable Apple Silicon Metal GPU renderer with per-row caching (falls back gracefully to CoreGraphics if unavailable).
+        // Prevents CPU redraw bottlenecks on dense ANSI/block-glyph screens such as terminal QR codes or htop.
+        try? self.setUseMetal(true)
+
+        ghostOverlay.wantsLayer = true
+        ghostOverlay.layer?.zPosition = 50
         ghostOverlay.isHidden = true
         addSubview(ghostOverlay)
     }
@@ -129,6 +136,10 @@ public final class MobaTerminalView: TerminalView {
 
     public func setInlineGhostText(_ suffix: String?) {
         let next = suffix ?? ""
+        if next == currentGhostSuffix {
+            if next.isEmpty && ghostOverlay.isHidden { return }
+            if !next.isEmpty && !ghostOverlay.isHidden { return }
+        }
         currentGhostSuffix = next
         if next.isEmpty {
             ghostOverlay.ghostText = ""
@@ -139,22 +150,25 @@ public final class MobaTerminalView: TerminalView {
     }
 
     public func refreshInlineGhostLayout() {
-        guard !currentGhostSuffix.isEmpty,
-              let win = self.window,
+        guard !currentGhostSuffix.isEmpty else {
+            if !ghostOverlay.isHidden {
+                ghostOverlay.isHidden = true
+            }
+            return
+        }
+
+        guard let win = self.window,
               !getTerminal().isCurrentBufferAlternate else {
             ghostOverlay.isHidden = true
             return
         }
 
-        // Query SwiftTerm's exact live cursor rect (NSTextInputClient.firstRect)
-        let screenCaretRect = firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
-        guard screenCaretRect.width > 0.5, screenCaretRect.height > 0.5 else {
+        // Query SwiftTerm's exact live cursor rect (works in both CoreGraphics and Metal modes via caretFrame)
+        let localCaretRect = self.caretFrame
+        guard localCaretRect.width > 0.5, localCaretRect.height > 0.5 else {
             ghostOverlay.isHidden = true
             return
         }
-
-        let windowCaretRect = win.convertFromScreen(screenCaretRect)
-        let localCaretRect = convert(windowCaretRect, from: nil)
 
         // Ensure cursor is visible within the terminal viewport
         guard localCaretRect.minX >= 0,
@@ -179,12 +193,14 @@ public final class MobaTerminalView: TerminalView {
             displaySuffix = currentGhostSuffix
         }
 
-        // Keep ghost overlay on top of subviews so it stays legible cleanly
+        // Never call removeFromSuperview/addSubview during layout() — keep ghost overlay on top via layer zPosition!
         if ghostOverlay.superview !== self {
+            ghostOverlay.wantsLayer = true
+            ghostOverlay.layer?.zPosition = 50
             addSubview(ghostOverlay)
-        } else if subviews.last !== ghostOverlay {
-            ghostOverlay.removeFromSuperview()
-            addSubview(ghostOverlay)
+        } else {
+            ghostOverlay.wantsLayer = true
+            ghostOverlay.layer?.zPosition = 50
         }
 
         ghostOverlay.terminalFont = self.font
@@ -193,12 +209,15 @@ public final class MobaTerminalView: TerminalView {
         ghostOverlay.cellWidth = cellW
         ghostOverlay.isTerminalFocused = (win.firstResponder === self)
         ghostOverlay.ghostText = displaySuffix
-        ghostOverlay.frame = NSRect(
+        let targetFrame = NSRect(
             x: localCaretRect.minX,
             y: localCaretRect.minY,
             width: availableWidth,
             height: localCaretRect.height
         )
+        if ghostOverlay.frame != targetFrame {
+            ghostOverlay.frame = targetFrame
+        }
         ghostOverlay.isHidden = false
         ghostOverlay.needsDisplay = true
     }
@@ -219,7 +238,14 @@ public final class MobaTerminalView: TerminalView {
 
     public override func layout() {
         super.layout()
-        refreshInlineGhostLayout()
+        if !currentGhostSuffix.isEmpty {
+            refreshInlineGhostLayout()
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        onMouseDownFocus?()
+        super.mouseDown(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -314,14 +340,13 @@ struct TerminalHostRepresentable: NSViewRepresentable {
         if terminalView.superview !== container {
             attach(terminalView, to: container)
         }
-        if isActive {
-            DispatchQueue.main.async {
-                if let window = container.window, window.firstResponder !== terminalView {
-                    if window.attachedSheet == nil, !(window.firstResponder is NSTextView) {
+        if isActive, let window = container.window, window.firstResponder !== terminalView {
+            if window.attachedSheet == nil, !(window.firstResponder is NSTextView) {
+                DispatchQueue.main.async {
+                    if window.attachedSheet == nil, !(window.firstResponder is NSTextView), window.firstResponder !== terminalView {
                         window.makeFirstResponder(terminalView)
                     }
                 }
-                terminalView.refreshInlineGhostLayout()
             }
         }
     }

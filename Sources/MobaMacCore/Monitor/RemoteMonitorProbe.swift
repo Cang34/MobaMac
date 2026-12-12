@@ -316,7 +316,8 @@ public actor RemoteMonitorProbe {
             "-o", "ControlMaster=no",
             "-o", "ControlPath=\(controlPath)",
             "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=4",
+            "-o", "ConnectTimeout=3",
+            "-o", "RequestTTY=no",
             "-T",
             target,
             RemoteMonitorParser.linuxProbeCommand
@@ -336,10 +337,24 @@ public actor RemoteMonitorProbe {
             } catch {
                 return nil
             }
+
+            // Hard 3-second timeout so restricted firewalls/switches that ignore exec commands never hang ControlMaster
+            let killer = DispatchWorkItem {
+                if proc.isRunning {
+                    proc.terminate()
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3.0, execute: killer)
+
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
+            killer.cancel()
+
             guard proc.terminationStatus == 0 else { return nil }
-            return String(data: data, encoding: .utf8)
+            guard let text = String(data: data, encoding: .utf8), text.contains("---CPU---") else {
+                return nil
+            }
+            return text
         }.value
     }
 }

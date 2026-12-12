@@ -204,7 +204,17 @@ public actor SFTPClient {
             let packetLength = Int(b0 | b1 | b2 | b3)
 
             guard packetLength > 0 && packetLength <= 16 * 1024 * 1024 else {
-                failAllPending(with: SFTPError.protocolError("Invalid packet length: \(packetLength)"))
+                let sampleBytes = Array(incomingBuffer.prefix(min(incomingBuffer.count, 32)))
+                let looksLikeASCII = sampleBytes.prefix(4).allSatisfy { ($0 >= 0x20 && $0 <= 0x7E) || $0 == 0x0A || $0 == 0x0D }
+                let msg: String
+                if looksLikeASCII {
+                    let preview = String(bytes: sampleBytes, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    msg = "该设备不支持标准 SFTP 子系统（远端返回了终端横幅/CLI 文本：\"\(preview.prefix(24))\"）"
+                } else {
+                    msg = "无效的 SFTP 数据包长度 (\(packetLength))"
+                }
+                failAllPending(with: SFTPError.protocolError(msg))
                 disconnect()
                 return
             }

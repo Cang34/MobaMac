@@ -186,7 +186,15 @@ public final class SyntaxHighlightEngine: @unchecked Sendable {
 
         let snapshot = lock.withLock { (enabled, compiledRules, inAlternateScreen) }
         guard snapshot.0, !snapshot.1.isEmpty else {
-            // Still track alternate screen transitions even when temporarily disabled
+            if let text = String(bytes: bytes, encoding: .utf8) {
+                trackAltScreenOnly(in: text)
+            }
+            return Array(bytes)
+        }
+
+        // Fast-path: skip regex highlighting on massive raw bursts (> 12 KB, e.g. QR codes / binary dumps / huge cat)
+        // while still tracking alternate-screen transitions so the UI never stutters.
+        if bytes.count > 12_288 {
             if let text = String(bytes: bytes, encoding: .utf8) {
                 trackAltScreenOnly(in: text)
             }
@@ -323,8 +331,17 @@ public final class SyntaxHighlightEngine: @unchecked Sendable {
     }
 
     private func highlightPlainSegment(_ segment: String, rules: [CompiledRule]) -> String {
-        // Skip tiny whitespace-only chunks or control-only chunks
+        // Fast-path: skip tiny chunks or segments without any ASCII alphanumeric chars
+        // (e.g. ANSI QR codes made of spaces/block glyphs `▀▄█`, borders, whitespace padding)
         if segment.count < 2 { return segment }
+        var hasAlnum = false
+        for byte in segment.utf8 {
+            if (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) {
+                hasAlnum = true
+                break
+            }
+        }
+        guard hasAlnum else { return segment }
 
         let nsText = segment as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)

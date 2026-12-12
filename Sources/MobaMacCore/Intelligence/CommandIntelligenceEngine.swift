@@ -105,6 +105,12 @@ public enum TerminalPromptLineExtractor {
         "password:", "passwd:", "passphrase", "pin:", "verification code:", "otp:"
     ]
 
+    private static let compiledPromptPatterns: [NSRegularExpression] = [
+        #"^[^\r\n]{1,120}?[#\$%❯➜]\s+"#,
+        #"^[#\$%❯➜]\s+"#,
+        #"^[A-Za-z0-9._\-\(\)/@:~]{1,48}>\s+"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     /// Given the text on the active terminal line strictly to the left of the cursor,
     /// returns the user's current command text after the shell prompt, or `nil` if the line
     /// looks like a password prompt or non-prompt output.
@@ -116,23 +122,11 @@ public enum TerminalPromptLineExtractor {
             }
         }
 
-        // Pattern 1: Standard `user@host:dir# cmd`, `[user@host dir]# cmd`, `Prompt# cmd`, `dir $ cmd`, `zsh % cmd`, `❯ cmd`
-        // Find the prompt delimiter closest to the start-of-line prompt prefix.
-        let patterns = [
-            // [user@host /path]# cmd  OR  user@host:/path$ cmd  OR  SamBoard:/# cmd
-            #"^[^\r\n]{1,120}?[#\$%❯➜]\s+"#,
-            // Bare prompt at col 0: `# cmd`, `$ cmd`, `% cmd`, `❯ cmd`
-            #"^[#\$%❯➜]\s+"#,
-            // Network device CLI prompt like `Switch> ` or `Router(config)# `
-            #"^[A-Za-z0-9._\-\(\)/@:~]{1,48}>\s+"#
-        ]
-
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: rawLine, range: NSRange(rawLine.startIndex..., in: rawLine)),
+        let nsRange = NSRange(rawLine.startIndex..., in: rawLine)
+        for regex in compiledPromptPatterns {
+            if let match = regex.firstMatch(in: rawLine, range: nsRange),
                let range = Range(match.range, in: rawLine) {
-                let commandPart = String(rawLine[range.upperBound...])
-                return commandPart
+                return String(rawLine[range.upperBound...])
             }
         }
 

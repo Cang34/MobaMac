@@ -56,6 +56,9 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
 
     public func focusPane(_ paneId: UUID) {
         guard panes[paneId] != nil else { return }
+        if focusedPaneId == paneId && (zoomedPaneId == nil || zoomedPaneId == paneId) {
+            return
+        }
         focusedPaneId = paneId
         if let zoomed = zoomedPaneId, zoomed != paneId {
             zoomedPaneId = paneId

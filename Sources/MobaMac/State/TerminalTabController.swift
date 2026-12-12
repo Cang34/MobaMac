@@ -42,12 +42,16 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
     // Phase 3: Command Intelligence State (Inline Ghost Text + Non-overlapping Alerts)
     @Published public var intelligenceEnabledForPane: Bool = true
-    @Published public var currentInputLine: String = ""
-    @Published public var ghostSuffix: String? = nil
     @Published public var lintWarning: CommandLintWarning? = nil
     @Published public var pendingHighRisk: HighRiskAssessment? = nil
     @Published public var activeErrorCapsule: OutputErrorCapsule? = nil
     @Published public var lastExecutedCommand: String = ""
+
+    // Kept non-@Published so keystrokes and PTY echoes NEVER trigger SwiftUI view tree re-renders!
+    private var currentInputLine: String = ""
+    private var ghostSuffix: String? = nil
+    private var ghostSyncWorkItem: DispatchWorkItem?
+    private var errorDiagnosisWorkItem: DispatchWorkItem?
 
     // Phase 3: VNC Live Framebuffer
     @Published public var vncImage: CGImage? = nil
@@ -99,6 +103,10 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         }
         self.terminalView.onAskAIExplainSelection = { [weak self] selectedText in
             self?.appState?.analyzeErrorWithAI(logExcerpt: selectedText, lastCommand: self?.lastExecutedCommand)
+        }
+        self.terminalView.onMouseDownFocus = { [weak self] in
+            guard let self else { return }
+            self.workspaceTab?.focusPane(self.id)
         }
         self.terminalView.onAcceptGhostFull = { [weak self] in
             self?.acceptGhostSuffix()
@@ -164,6 +172,10 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     private func stopTransports(closeControlMaster: Bool) {
+        ghostSyncWorkItem?.cancel()
+        ghostSyncWorkItem = nil
+        errorDiagnosisWorkItem?.cancel()
+        errorDiagnosisWorkItem = nil
         controlMonitorTask?.cancel()
         controlMonitorTask = nil
         remoteMonitorTask?.cancel()
@@ -244,7 +256,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             activeErrorCapsule = nil
         } else {
             currentInputLine += text
-            refreshIntelligenceSuggestions()
+            scheduleDebouncedGhostSync()
         }
     }
 
@@ -346,7 +358,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
               appState?.settings.commandIntelligenceEnabled == true,
               let appState else {
             dismissGhost()
-            lintWarning = nil
+            if lintWarning != nil { lintWarning = nil }
             return
         }
 
@@ -357,15 +369,17 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         }
 
         if ctx.isAlternateScreen || ctx.hasTextAfterCursor {
+            currentInputLine = ""
             dismissGhost()
-            lintWarning = nil
+            if lintWarning != nil { lintWarning = nil }
             return
         }
 
         guard let liveCmd = TerminalPromptLineExtractor.extractActiveCommand(fromLineBeforeCursor: ctx.lineBeforeCursor) else {
             // Password prompt, non-prompt output, or mid-output stream -> never show ghost text!
+            currentInputLine = ""
             dismissGhost()
-            lintWarning = nil
+            if lintWarning != nil { lintWarning = nil }
             return
         }
 
@@ -373,7 +387,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
         if liveCmd.trimmingCharacters(in: .whitespaces).isEmpty {
             dismissGhost()
-            lintWarning = nil
+            if lintWarning != nil { lintWarning = nil }
             return
         }
 
@@ -391,11 +405,19 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             dismissGhost()
         }
 
-        lintWarning = intelligenceEngine.lint(input: liveCmd)
+        let nextLint = intelligenceEngine.lint(input: liveCmd)
+        if lintWarning != nextLint {
+            lintWarning = nextLint
+        }
     }
 
-    private func refreshIntelligenceSuggestions() {
-        syncInlineGhostFromLiveScreen()
+    private func scheduleDebouncedGhostSync() {
+        ghostSyncWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.syncInlineGhostFromLiveScreen()
+        }
+        ghostSyncWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: item)
     }
 
     // MARK: - VNC Actions
@@ -678,20 +700,28 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         }
         remoteMonitorTask?.cancel()
         remoteMonitorTask = Task { [weak self] in
+            var consecutiveFailures = 0
             while !Task.isCancelled {
                 guard let self, !self.hasClosed else { return }
                 let isVisibleTab = (self.appState?.selectedTabID == self.workspaceTab?.id)
                 if isVisibleTab {
                     if let snapshot = await probe.sampleOnce(), !Task.isCancelled {
+                        consecutiveFailures = 0
                         self.latestMonitorSnapshot = snapshot
                         self.monitorHistory.append(snapshot)
                         if self.monitorHistory.count > 60 {
                             self.monitorHistory.removeFirst()
                         }
+                    } else {
+                        consecutiveFailures += 1
+                        // Automatically stop polling restricted firewalls / switches / non-Linux shells
+                        // after 2 consecutive probe failures so we never spam or stall ControlMaster.
+                        if consecutiveFailures >= 2 && self.latestMonitorSnapshot == nil {
+                            return
+                        }
                     }
                     try? await Task.sleep(for: .milliseconds(2500))
                 } else {
-                    // Auto throttle when tab is in background
                     try? await Task.sleep(for: .seconds(8))
                 }
             }
@@ -721,21 +751,32 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             handleDetectedCWD(detectedPath)
         }
 
-        // Update true inline ghost text right after SwiftTerm updates its live screen & cursor position
-        syncInlineGhostFromLiveScreen()
+        // Debounce inline ghost text sync so fast output bursts (QR codes, cat, logs) run ZERO screen reads mid-burst!
+        scheduleDebouncedGhostSync()
 
-        // Observe output for post-execution error diagnosis capsules (skip full-screen apps)
+        // Observe trailing output for post-execution error diagnosis capsules (debounced & bounded)
         if intelligenceEnabledForPane,
            appState?.settings.commandIntelligenceEnabled == true,
-           !terminalView.getTerminal().isCurrentBufferAlternate,
-           let chunk = String(bytes: slice, encoding: .utf8) {
-            pendingCommandOutputBuffer.append(chunk)
-            if pendingCommandOutputBuffer.count > 1200 {
-                pendingCommandOutputBuffer = String(pendingCommandOutputBuffer.suffix(800))
-            }
-            if let capsule = intelligenceEngine.diagnoseOutput(pendingCommandOutputBuffer, lastCommand: lastExecutedCommand.isEmpty ? nil : lastExecutedCommand) {
-                activeErrorCapsule = capsule
-                pendingCommandOutputBuffer = ""
+           !terminalView.getTerminal().isCurrentBufferAlternate {
+            let tailSlice = slice.count > 512 ? slice.suffix(512) : slice
+            if let chunk = String(bytes: tailSlice, encoding: .utf8) {
+                pendingCommandOutputBuffer.append(chunk)
+                if pendingCommandOutputBuffer.count > 600 {
+                    pendingCommandOutputBuffer = String(pendingCommandOutputBuffer.suffix(400))
+                }
+                errorDiagnosisWorkItem?.cancel()
+                let diagItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let capsule = self.intelligenceEngine.diagnoseOutput(
+                        self.pendingCommandOutputBuffer,
+                        lastCommand: self.lastExecutedCommand.isEmpty ? nil : self.lastExecutedCommand
+                    ) {
+                        self.activeErrorCapsule = capsule
+                        self.pendingCommandOutputBuffer = ""
+                    }
+                }
+                errorDiagnosisWorkItem = diagItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: diagItem)
             }
         }
     }
@@ -825,8 +866,10 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
         // Record into active Macro if user is recording
         appState?.recordMacroBytesIfNeeded(Data(data))
 
-        // Focus this pane inside its WorkspaceTab whenever user types
-        workspaceTab?.focusPane(id)
+        // Only notify focus change if this pane isn't already focused (avoids SwiftUI redraw on every single keystroke!)
+        if workspaceTab?.focusedPaneId != id {
+            workspaceTab?.focusPane(id)
+        }
 
         // Check command intelligence & high-risk interception (only outside alternate screen)
         if intelligenceEnabledForPane,

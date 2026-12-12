@@ -85,7 +85,8 @@ public final class CWDTracker: @unchecked Sendable {
 
     /// Feeds raw PTY output bytes to detect alternate screen toggles and shell prompt CWD hints.
     public func observeTerminalOutput(_ bytes: ArraySlice<UInt8>) -> String? {
-        guard let text = String(bytes: bytes, encoding: .utf8) else { return nil }
+        let inspectSlice = bytes.count > 384 ? bytes.suffix(384) : bytes
+        guard let text = String(bytes: inspectSlice, encoding: .utf8) else { return nil }
         return lock.withLock {
             // Detect alternate screen enter/exit (vim, top, less, htop)
             var workingText = text
@@ -229,12 +230,26 @@ public final class CWDTracker: @unchecked Sendable {
         return parseOSC7Path(uri)
     }
 
+    private static let promptRegex1 = try? NSRegularExpression(pattern: #"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:((?:/|~)[^\s\]$#%❯]*)[$#%❯]$"#)
+    private static let promptRegex2 = try? NSRegularExpression(pattern: #"\[[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\s+((?:/|~)[^\s\]]*)\][$#%]$"#)
+    private static let oscEscapeRegex = try? NSRegularExpression(pattern: #"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#)
+    private static let csiEscapeRegex = try? NSRegularExpression(pattern: #"\x1B\[[0-9;?]*[ -/]*[@-~]"#)
+
     /// Extracts path from common bash/zsh prompts like:
     /// - `root@prod-web-01:/var/log/nginx# `
     /// - `ubuntu@app:~/projects/demo$ `
     /// - `[root@centos /etc/nginx]# `
     public static func extractPathFromPrompt(_ line: String, homeDirectory: String?) -> String? {
-        let trimmedRight = line.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        var endIdx = line.endIndex
+        while endIdx > line.startIndex {
+            let prev = line.index(before: endIdx)
+            if line[prev].isWhitespace {
+                endIdx = prev
+            } else {
+                break
+            }
+        }
+        let trimmedRight = String(line[..<endIdx])
         guard trimmedRight.count >= 4, trimmedRight.count <= 240 else { return nil }
 
         // Must end with a standard shell prompt terminator (`$`, `#`, `%`, `❯`)
@@ -243,7 +258,7 @@ public final class CWDTracker: @unchecked Sendable {
         }
 
         // Pattern 1: user@host:/abs/path$ or user@host:~/rel$
-        if let regex = try? NSRegularExpression(pattern: #"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:((?:/|~)[^\s\]$#%❯]*)[$#%❯]$"#),
+        if let regex = Self.promptRegex1,
            let match = regex.firstMatch(in: trimmedRight, range: NSRange(trimmedRight.startIndex..., in: trimmedRight)),
            let pathRange = Range(match.range(at: 1), in: trimmedRight) {
             let raw = String(trimmedRight[pathRange])
@@ -251,7 +266,7 @@ public final class CWDTracker: @unchecked Sendable {
         }
 
         // Pattern 2: [user@host /abs/path]# or [user@host ~/path]$
-        if let regex = try? NSRegularExpression(pattern: #"\[[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\s+((?:/|~)[^\s\]]*)\][$#%]$"#),
+        if let regex = Self.promptRegex2,
            let match = regex.firstMatch(in: trimmedRight, range: NSRange(trimmedRight.startIndex..., in: trimmedRight)),
            let pathRange = Range(match.range(at: 1), in: trimmedRight) {
             let raw = String(trimmedRight[pathRange])
@@ -276,12 +291,12 @@ public final class CWDTracker: @unchecked Sendable {
     }
 
     public static func stripANSIEscapes(_ input: String) -> String {
-        // Strip OSC (\x1B]...\x07 or \x1B\\) and CSI (\x1B[...final) sequences cleanly
+        guard input.contains("\u{1B}") else { return input }
         var result = input
-        if let oscRegex = try? NSRegularExpression(pattern: #"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#) {
+        if let oscRegex = Self.oscEscapeRegex {
             result = oscRegex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
-        if let csiRegex = try? NSRegularExpression(pattern: #"\x1B\[[0-9;?]*[ -/]*[@-~]"#) {
+        if let csiRegex = Self.csiEscapeRegex {
             result = csiRegex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
         return result

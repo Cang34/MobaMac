@@ -172,9 +172,6 @@ private struct PaneCellView: View {
             RoundedRectangle(cornerRadius: 2)
                 .strokeBorder(paneBorderColor, lineWidth: participatesInMultiExec ? 2.2 : (workspaceTab.panes.count > 1 && isFocused ? 1.4 : 0))
         )
-        .onTapGesture {
-            workspaceTab.focusPane(controller.id)
-        }
     }
 
     private var paneBorderColor: Color {
@@ -312,6 +309,10 @@ private struct PaneCellView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(isFocused ? Color.accentColor.opacity(0.06) : Color(nsColor: .windowBackgroundColor))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                workspaceTab.focusPane(controller.id)
+            }
 
             Divider()
 
