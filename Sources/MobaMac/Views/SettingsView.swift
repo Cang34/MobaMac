@@ -44,7 +44,7 @@ struct SettingsView: View {
             }
         }
         .onAppear {
-            hasStoredAIKey = appState.loadAIApiKey() != nil
+            hasStoredAIKey = appState.hasStoredAIApiKey()
         }
     }
 
@@ -263,7 +263,7 @@ struct SettingsView: View {
                 Toggle("仅对标记为「生产环境」的会话拦截高危命令（关闭则对所有会话生效）", isOn: $appState.settings.highRiskGuardForProductionOnly)
             }
 
-            Section("可选 AI 增强（默认关闭，凭据存 Keychain，发送前自动脱敏）") {
+            Section("可选 AI 增强（默认关闭，凭据 AES-256 加密存储，发送前自动脱敏）") {
                 Toggle("启用 AI 助手（⌘I 自然语言转命令 + 报错深度排障）", isOn: $appState.settings.aiEnabled)
 
                 if appState.settings.aiEnabled {
@@ -291,14 +291,14 @@ struct SettingsView: View {
 
                     HStack {
                         SecureField(
-                            hasStoredAIKey ? "API Key 已保存至 Keychain（留空保持不变）" : "API Key（本地 Ollama 可留空）",
+                            hasStoredAIKey ? "API Key 已加密保存（留空保持不变）" : "API Key（本地 Ollama 可留空）",
                             text: $aiApiKeyInput
                         )
                         Button("保存 Key") {
                             appState.saveAIApiKey(aiApiKeyInput)
                             hasStoredAIKey = !aiApiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty
                             aiApiKeyInput = ""
-                            appState.showToast("AI API Key 已更新至 Keychain", style: .success)
+                            appState.showToast("AI API Key 已加密保存", style: .success)
                         }
                         .controlSize(.small)
                     }

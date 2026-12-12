@@ -96,7 +96,7 @@ public final class SSHAskPassServer: @unchecked Sendable {
     public init(
         sessionId: UUID,
         sessionName: String,
-        credentialStore: CredentialStore = KeychainService.shared,
+        credentialStore: CredentialStore = EncryptedVaultCredentialStore.shared,
         passwordPolicy: PasswordAuthPolicy = .cachedAfterLocalAuth,
         localAuthAuthorizer: (@Sendable () async -> Bool)? = nil,
         executablePath: String? = nil,

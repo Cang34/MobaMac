@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.3.dmg`，Apple Silicon, macOS 14+）：
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.4.dmg`，Apple Silicon, macOS 14+）：
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -64,6 +64,6 @@ xattr -cr /Applications/MobaMac.app
 # 编译打包独立可双击运行的 dist/MobaMac.app
 ./scripts/build_app.sh
 
-# 同时生成安装包 dist/MobaMac-1.0.3.dmg
+# 同时生成安装包 dist/MobaMac-1.0.4.dmg
 ./scripts/build_app.sh --dmg
 ```

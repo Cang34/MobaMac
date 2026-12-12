@@ -162,7 +162,7 @@ public final class AppState: ObservableObject {
 
     public init(
         persistence: SessionPersistence = SessionPersistence(),
-        credentialStore: CredentialStore = KeychainService.shared
+        credentialStore: CredentialStore = EncryptedVaultCredentialStore.shared
     ) {
         self.persistence = persistence
         self.productivityPersistence = ProductivityPersistence(paths: persistence.paths)
@@ -714,6 +714,10 @@ public final class AppState: ObservableObject {
 
     public func loadAIApiKey() -> String? {
         credentialStore.loadSecret(for: AppSettings.aiKeychainIdentifier, kind: .aiApiKey)
+    }
+
+    public func hasStoredAIApiKey() -> Bool {
+        credentialStore.hasSecret(for: AppSettings.aiKeychainIdentifier, kind: .aiApiKey)
     }
 
     public func analyzeErrorWithAI(logExcerpt: String, lastCommand: String?) {

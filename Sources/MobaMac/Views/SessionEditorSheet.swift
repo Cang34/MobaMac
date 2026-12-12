@@ -198,7 +198,7 @@ struct SessionEditorSheet: View {
                 if passwordPolicy == .cachedAfterLocalAuth {
                     HStack {
                         SecureField(
-                            hasStoredPassword && !clearStoredPassword ? "已保存在 Keychain（留空保持不变）" : "登录密码（存入 macOS Keychain）",
+                            hasStoredPassword && !clearStoredPassword ? "已加密保存（留空保持不变）" : "登录密码（AES-256 加密存于本机凭据库）",
                             text: $passwordInput
                         )
                         if hasStoredPassword && !clearStoredPassword {
@@ -231,7 +231,7 @@ struct SessionEditorSheet: View {
                 }
                 HStack {
                     SecureField(
-                        hasStoredPassphrase && !clearStoredPassphrase ? "口令已保存在 Keychain（留空不变）" : "私钥口令（可选，存入 Keychain）",
+                        hasStoredPassphrase && !clearStoredPassphrase ? "口令已加密保存（留空不变）" : "私钥口令（可选，加密存于本机凭据库）",
                         text: $passphraseInput
                     )
                     if hasStoredPassphrase && !clearStoredPassphrase {
@@ -348,7 +348,7 @@ struct SessionEditorSheet: View {
             }
             HStack {
                 SecureField(
-                    hasStoredPassword && !clearStoredPassword ? "VNC 密码已保存在 Keychain（留空不变）" : "VNC 访问密码（可选，存入 Keychain）",
+                    hasStoredPassword && !clearStoredPassword ? "VNC 密码已加密保存（留空不变）" : "VNC 访问密码（可选，加密存于本机凭据库）",
                     text: $passwordInput
                 )
                 if hasStoredPassword && !clearStoredPassword {

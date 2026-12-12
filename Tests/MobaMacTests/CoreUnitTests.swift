@@ -329,4 +329,44 @@ struct CoreUnitTests {
         #expect(launch1.arguments.contains("ControlPersist=no"))
         #expect(launch1.controlPath != launch2.controlPath)
     }
+
+    @Test("EncryptedVaultCredentialStore encrypts secrets with AES-256-GCM, enforces 0600 permissions, and binds to machine")
+    func encryptedVaultRoundtripAndSecurity() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mobamac-vault-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let vaultFile = tmpDir.appendingPathComponent("credentials.vault")
+
+        let sid = UUID()
+        let plainSecret = "SuperSecret-SSH-Pass-2026!"
+
+        let writer = EncryptedVaultCredentialStore(vaultURL: vaultFile, machineBindingOverride: "machine-A")
+        #expect(writer.hasSecret(for: sid, kind: .sshPassword) == false)
+        try writer.saveSecret(plainSecret, for: sid, kind: .sshPassword)
+        #expect(writer.hasSecret(for: sid, kind: .sshPassword) == true)
+        #expect(writer.loadSecret(for: sid, kind: .sshPassword) == plainSecret)
+
+        // Plaintext secret must never appear on disk
+        let rawOnDisk = try Data(contentsOf: vaultFile)
+        let rawString = String(data: rawOnDisk, encoding: .utf8) ?? ""
+        #expect(!rawString.contains(plainSecret))
+
+        // Verify strict 0600 owner-only permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: vaultFile.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect(perms == 0o600)
+
+        // Reload with a fresh instance using the same machine binding
+        let readerSameMachine = EncryptedVaultCredentialStore(vaultURL: vaultFile, machineBindingOverride: "machine-A")
+        #expect(readerSameMachine.loadSecret(for: sid, kind: .sshPassword) == plainSecret)
+
+        // Reload with a different machine binding must NOT decrypt the secret
+        let readerOtherMachine = EncryptedVaultCredentialStore(vaultURL: vaultFile, machineBindingOverride: "machine-B")
+        #expect(readerOtherMachine.loadSecret(for: sid, kind: .sshPassword) == nil)
+
+        // Deleting removes the secret cleanly
+        readerSameMachine.deleteSecret(for: sid, kind: .sshPassword)
+        #expect(readerSameMachine.hasSecret(for: sid, kind: .sshPassword) == false)
+        #expect(readerSameMachine.loadSecret(for: sid, kind: .sshPassword) == nil)
+    }
 }

@@ -67,7 +67,7 @@ struct SSHAuthPromptSheet: View {
 
                 if prompt.request.kind == .password || prompt.request.kind == .keyPassphrase {
                     if prompt.request.allowSaveToKeychain {
-                        Toggle("保存到 macOS Keychain（本机校验一次后一段时间内免输）", isOn: $saveToKeychain)
+                        Toggle("加密保存到本机凭据库（本机校验一次后一段时间内免输）", isOn: $saveToKeychain)
                             .toggleStyle(.checkbox)
                             .font(.system(size: 12))
                     } else {

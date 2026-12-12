@@ -90,9 +90,10 @@ public actor LocalAuthVault {
     public func ensureUnlocked(
         duration: PasswordUnlockDuration,
         reason: String = "验证本机密码或触控 ID 以解锁已保存的 SSH 登录凭据",
-        now: Date = Date()
+        now: Date? = nil
     ) async -> Bool {
-        if isCurrentlyUnlocked(now: now) {
+        let checkTime = now ?? Date()
+        if isCurrentlyUnlocked(now: checkTime) {
             return true
         }
 
@@ -109,9 +110,10 @@ public actor LocalAuthVault {
         inFlightTask = nil
 
         if passed {
+            let unlockStart = now ?? Date()
             if let seconds = duration.timeInterval {
                 unlockedForSession = false
-                unlockedUntil = now.addingTimeInterval(seconds)
+                unlockedUntil = unlockStart.addingTimeInterval(seconds)
             } else {
                 unlockedForSession = true
                 unlockedUntil = nil
