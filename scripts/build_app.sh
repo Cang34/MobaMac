@@ -44,12 +44,13 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$EXECUTABLE" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-# Copy SwiftPM resource bundles if present
+# Copy SwiftPM resource bundles if present (ensure owner-writable so xattr -cr works cleanly)
 for bundle in "$BIN_DIR"/*.bundle; do
     if [[ -d "$bundle" ]]; then
         cp -R "$bundle" "$APP_BUNDLE/Contents/Resources/"
     fi
 done
+chmod -R u+w "$APP_BUNDLE"
 
 echo "==> Generating AppIcon.icns..."
 swift "$ROOT_DIR/scripts/generate_icon.swift" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
