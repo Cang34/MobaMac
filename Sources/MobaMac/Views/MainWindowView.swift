@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import MobaMacCore
 
@@ -5,6 +6,17 @@ struct MainWindowView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var colorScheme
+
+    private var hasActiveModalSheet: Bool {
+        appState.isQuickConnectPresented
+            || appState.isAICommandPalettePresented
+            || appState.sessionEditorContext != nil
+            || appState.folderEditorContext != nil
+            || appState.aiDiagnosisContext != nil
+            || appState.snippetFillContext != nil
+            || appState.activeAuthPrompt != nil
+            || appState.builtInEditor != nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +38,7 @@ struct MainWindowView: View {
                 Group {
                     if let activeWorkspace = appState.activeWorkspaceTab {
                         SplitWorkspaceView(workspaceTab: activeWorkspace)
+                            .id(activeWorkspace.id)
                     } else {
                         HomeDashboardView()
                     }
@@ -78,6 +91,42 @@ struct MainWindowView: View {
         }
         .onChange(of: colorScheme) { _, _ in
             appState.refreshSystemAppearance()
+        }
+        .onChange(of: appState.selectedTabID) { _, newTabID in
+            if newTabID != nil {
+                appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 50)
+            }
+        }
+        .onChange(of: appState.settings.sidebarMode) { _, _ in
+            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 50)
+        }
+        .onChange(of: appState.settings.rightDrawerTab) { _, _ in
+            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 50)
+        }
+        .onChange(of: appState.isSidebarVisible) { _, _ in
+            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 60)
+        }
+        .onChange(of: appState.isRightDrawerVisible) { _, _ in
+            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 60)
+        }
+        .onChange(of: hasActiveModalSheet) { wasOpen, isOpen in
+            if wasOpen && !isOpen {
+                appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 120)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
+            guard let win = note.object as? NSWindow,
+                  let activeTab = appState.activeTab else { return }
+            if let termWin = activeTab.terminalView.window, termWin !== win {
+                return
+            }
+            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 50)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard let win = note.object as? NSWindow,
+                  let termWin = appState.activeTab?.terminalView.window,
+                  termWin === win else { return }
+            appState.focusActiveTerminal(forceOverTextInput: false, delayMs: 40)
         }
     }
 }
@@ -133,7 +182,10 @@ private struct TopTabBarView: View {
                         WorkspaceTabPillView(
                             tab: tab,
                             isSelected: appState.selectedTabID == tab.id,
-                            onSelect: { appState.selectedTabID = tab.id },
+                            onSelect: {
+                                appState.selectedTabID = tab.id
+                                appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 40)
+                            },
                             onClose: { appState.closeTab(tab.id) }
                         )
                     }

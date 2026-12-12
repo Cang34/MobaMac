@@ -322,6 +322,7 @@ public final class AppState: ObservableObject {
         let reason = "验证本机密码或触控 ID，以自动填充「\(sessionName)」的登录密码（\(duration.displayName)内免重复验证）"
         let ok = await localAuthVault.ensureUnlocked(duration: duration, reason: reason)
         isCredentialVaultUnlocked = await localAuthVault.isCurrentlyUnlocked()
+        focusActiveTerminal(forceOverTextInput: true, delayMs: 120)
         return ok
     }
 
@@ -376,6 +377,17 @@ public final class AppState: ObservableObject {
 
     // MARK: - Tabs, Splits & Connections
 
+    public func focusActiveTerminal(forceOverTextInput: Bool = true, delayMs: Int = 0) {
+        let action: @MainActor () -> Void = { [weak self] in
+            self?.activeTab?.focusTerminal(forceOverTextInput: forceOverTextInput)
+        }
+        if delayMs > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: action)
+        } else {
+            DispatchQueue.main.async(execute: action)
+        }
+    }
+
     public func openSession(_ session: SessionConfig, splitAxis: SplitAxis? = nil) {
         recordRecentConnection(session)
 
@@ -400,6 +412,7 @@ public final class AppState: ObservableObject {
         tabs.append(workspaceTab)
         selectedTabID = workspaceTab.id
         pane.start()
+        focusActiveTerminal(forceOverTextInput: true, delayMs: 60)
     }
 
     public func openNewLocalShell() {
@@ -410,6 +423,7 @@ public final class AppState: ObservableObject {
         tabs.append(workspaceTab)
         selectedTabID = workspaceTab.id
         pane.start()
+        focusActiveTerminal(forceOverTextInput: true, delayMs: 60)
     }
 
     public func quickConnect(_ input: String) {
@@ -439,6 +453,7 @@ public final class AppState: ObservableObject {
             } else {
                 let nextIdx = min(idx, tabs.count - 1)
                 selectedTabID = tabs[nextIdx].id
+                focusActiveTerminal(forceOverTextInput: true, delayMs: 50)
             }
         }
     }
@@ -519,12 +534,14 @@ public final class AppState: ObservableObject {
             )
         } else {
             workspace.sendCommand(snippet.command, execute: snippet.autoExecute, broadcastToMultiExec: broadcastToMultiExec)
+            focusActiveTerminal(forceOverTextInput: true)
         }
     }
 
     public func executeRenderedSnippet(_ snippet: CommandSnippet, values: [String: String], broadcastToMultiExec: Bool) {
         let rendered = snippet.render(values: values)
         activeWorkspaceTab?.sendCommand(rendered, execute: snippet.autoExecute, broadcastToMultiExec: broadcastToMultiExec)
+        focusActiveTerminal(forceOverTextInput: true, delayMs: 120)
     }
 
     // Macros
@@ -534,6 +551,7 @@ public final class AppState: ObservableObject {
         recordedMacroEventsCount = 0
         isRecordingMacro = true
         showToast("已开始录制宏，在终端输入的操作将被捕获", style: .info)
+        focusActiveTerminal(forceOverTextInput: true)
     }
 
     public func recordMacroBytesIfNeeded(_ bytes: Data) {
@@ -559,12 +577,14 @@ public final class AppState: ObservableObject {
 
         guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty, !captured.isEmpty else {
             showToast("已取消宏录制", style: .info)
+            focusActiveTerminal(forceOverTextInput: true, delayMs: 80)
             return
         }
         let macro = RecordedMacro(name: name.trimmingCharacters(in: .whitespaces), events: captured)
         productivity.macros.insert(macro, at: 0)
         persistProductivity()
         showToast("已保存宏「\(macro.name)」(\(captured.count) 步)", style: .success)
+        focusActiveTerminal(forceOverTextInput: true, delayMs: 80)
     }
 
     public func deleteMacro(id: UUID) {
@@ -578,6 +598,7 @@ public final class AppState: ObservableObject {
             return
         }
         showToast("正在回放宏「\(macro.name)」...", style: .info)
+        focusActiveTerminal(forceOverTextInput: true)
         Task { @MainActor in
             for event in macro.events {
                 if !fastMode && event.delayMilliseconds > 15 {
@@ -753,6 +774,8 @@ public final class AppState: ObservableObject {
         if !authPromptQueue.isEmpty {
             let (nextReq, nextCont) = authPromptQueue.removeFirst()
             activeAuthPrompt = ActiveAuthPrompt(request: nextReq, continuation: nextCont)
+        } else {
+            focusActiveTerminal(forceOverTextInput: true, delayMs: 140)
         }
     }
 

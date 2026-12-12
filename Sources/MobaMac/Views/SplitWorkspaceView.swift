@@ -21,14 +21,17 @@ struct SplitWorkspaceView: View {
                     Spacer()
                     Button("全选") {
                         workspaceTab.selectAllForMultiExec()
+                        workspaceTab.focusedPane?.focusTerminal(forceOverTextInput: true)
                     }
                     .controlSize(.mini)
                     Button("排除生产主机") {
                         workspaceTab.excludeProductionFromMultiExec()
+                        workspaceTab.focusedPane?.focusTerminal(forceOverTextInput: true)
                     }
                     .controlSize(.mini)
                     Button("退出同步") {
                         workspaceTab.isMultiExecEnabled = false
+                        workspaceTab.focusedPane?.focusTerminal(forceOverTextInput: true)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -237,6 +240,7 @@ private struct PaneCellView: View {
                     // Intelligence per-pane toggle
                     Button {
                         controller.intelligenceEnabledForPane.toggle()
+                        controller.focusTerminal(forceOverTextInput: true)
                     } label: {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 10.5))
@@ -312,7 +316,6 @@ private struct PaneCellView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 workspaceTab.focusPane(controller.id)
-                controller.terminalView.window?.makeFirstResponder(controller.terminalView)
             }
 
             Divider()
@@ -398,6 +401,7 @@ private struct PaneCellView: View {
                     }
                     Button {
                         controller.lintWarning = nil
+                        controller.focusTerminal(forceOverTextInput: true)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9))
@@ -440,6 +444,7 @@ private struct PaneCellView: View {
                     }
                     Button {
                         controller.activeErrorCapsule = nil
+                        controller.focusTerminal(forceOverTextInput: true)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9))

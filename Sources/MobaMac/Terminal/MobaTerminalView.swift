@@ -82,6 +82,8 @@ public final class MobaTerminalView: TerminalView {
     private var cachedForegroundColor: NSColor = .white
 
     private var hasAttemptedMetalEnable = false
+    private var pendingFocusWorkItem: DispatchWorkItem?
+    private var pendingFocusVerifyWorkItem: DispatchWorkItem?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -345,6 +347,82 @@ public final class MobaTerminalView: TerminalView {
         return menu
     }
 
+    public func cancelPendingFocusClaim() {
+        pendingFocusWorkItem?.cancel()
+        pendingFocusWorkItem = nil
+        pendingFocusVerifyWorkItem?.cancel()
+        pendingFocusVerifyWorkItem = nil
+    }
+
+    /// Deterministically claims keyboard focus on this terminal view.
+    /// - Parameter forceOverTextInput: When `true` (explicit user intent like opening/switching tabs,
+    ///   dismissing a modal sheet, or clicking a toolbar action), takes focus even if a sidebar search
+    ///   field previously held the field editor. When `false` (passive window reactivation or post-layout
+    ///   verification), avoids stealing focus from an active `NSTextView` (search bar, SFTP path input,
+    ///   or terminal Find bar).
+    public func claimKeyboardFocus(forceOverTextInput: Bool = true, retriesRemaining: Int = 8) {
+        pendingFocusWorkItem?.cancel()
+        pendingFocusWorkItem = nil
+
+        guard let win = self.window else {
+            if retriesRemaining > 0 {
+                let item = DispatchWorkItem { [weak self] in
+                    self?.claimKeyboardFocus(forceOverTextInput: forceOverTextInput, retriesRemaining: retriesRemaining - 1)
+                }
+                pendingFocusWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+            }
+            return
+        }
+
+        // Wait briefly while a modal sheet is open/animating closed or another window (Settings / Touch ID) is key
+        if win.attachedSheet != nil || !win.isKeyWindow {
+            if retriesRemaining > 0 {
+                let item = DispatchWorkItem { [weak self] in
+                    self?.claimKeyboardFocus(forceOverTextInput: forceOverTextInput, retriesRemaining: retriesRemaining - 1)
+                }
+                pendingFocusWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
+            }
+            return
+        }
+
+        // Never steal focus from this terminal's own embedded Find bar
+        if let fr = win.firstResponder as? NSView, fr.isDescendant(of: self), fr !== self {
+            return
+        }
+
+        if !forceOverTextInput, win.firstResponder is NSTextView {
+            return
+        }
+
+        if win.firstResponder !== self {
+            win.makeFirstResponder(self)
+        }
+
+        // One-shot post-layout verification: SwiftUI view swaps (e.g., removing HomeDashboardView,
+        // hiding a banner button, or updating HSplitView) can reset firstResponder back to NSWindow
+        // on the next CATransaction commit. Re-assert once after 100ms unless focus moved to a
+        // text field, the Find bar, or another terminal pane.
+        if forceOverTextInput {
+            pendingFocusVerifyWorkItem?.cancel()
+            let verifyItem = DispatchWorkItem { [weak self] in
+                guard let self, let win = self.window, win.attachedSheet == nil, win.isKeyWindow else { return }
+                if let fr = win.firstResponder as? NSView, fr.isDescendant(of: self), fr !== self {
+                    return
+                }
+                if win.firstResponder is NSTextView || win.firstResponder is MobaTerminalView {
+                    return
+                }
+                if win.firstResponder !== self {
+                    win.makeFirstResponder(self)
+                }
+            }
+            pendingFocusVerifyWorkItem = verifyItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: verifyItem)
+        }
+    }
+
     @objc private func copySelectionAction() { copy(self) }
     @objc private func pasteAction() { paste(self) }
     @objc private func selectAllAction() { selectAll() }
@@ -358,29 +436,53 @@ public final class MobaTerminalView: TerminalView {
     @objc private func reconnectAction() { onRequestReconnect?() }
 }
 
+/// Container NSView that reliably focuses the hosted `MobaTerminalView` the moment it mounts into an NSWindow
+/// (fixing focus drops on newly opened sessions, tab switches, and split-pane transitions).
+@MainActor
+private final class TerminalHostContainerView: NSView {
+    weak var hostedTerminal: MobaTerminalView?
+    var isActivePane: Bool = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, isActivePane, let terminal = hostedTerminal else { return }
+        DispatchQueue.main.async { [weak self, weak terminal] in
+            guard let self, self.isActivePane, let terminal else { return }
+            terminal.claimKeyboardFocus(forceOverTextInput: true)
+        }
+    }
+}
+
 /// Hosts a persistent `MobaTerminalView` inside SwiftUI so switching tabs never resets scrollback or PTY state.
 struct TerminalHostRepresentable: NSViewRepresentable {
     let terminalView: MobaTerminalView
     let isActive: Bool
 
     func makeNSView(context: Context) -> NSView {
-        let container = NSView(frame: .zero)
+        let container = TerminalHostContainerView(frame: .zero)
         container.wantsLayer = true
+        container.isActivePane = isActive
+        container.hostedTerminal = terminalView
         attach(terminalView, to: container)
         return container
     }
 
-    func updateNSView(_ container: NSView, context: Context) {
-        if terminalView.superview !== container {
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let container = nsView as? TerminalHostContainerView else { return }
+        let becameActive = isActive && !container.isActivePane
+        let needsReattach = terminalView.superview !== container
+        container.isActivePane = isActive
+        container.hostedTerminal = terminalView
+
+        if needsReattach {
             attach(terminalView, to: container)
         }
-        if isActive, let window = container.window, window.firstResponder !== terminalView {
-            if window.attachedSheet == nil, !(window.firstResponder is NSTextView) {
-                DispatchQueue.main.async {
-                    if window.attachedSheet == nil, !(window.firstResponder is NSTextView), window.firstResponder !== terminalView {
-                        window.makeFirstResponder(terminalView)
-                    }
-                }
+
+        if !isActive {
+            terminalView.cancelPendingFocusClaim()
+        } else if becameActive || needsReattach {
+            DispatchQueue.main.async { [weak terminalView] in
+                terminalView?.claimKeyboardFocus(forceOverTextInput: true)
             }
         }
     }

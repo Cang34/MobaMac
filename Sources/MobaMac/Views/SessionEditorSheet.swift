@@ -98,8 +98,14 @@ struct SessionEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                if !isEditing {
+                    Button("创建并连接") {
+                        saveAndDismiss(connectAfterSave: true)
+                    }
+                    .disabled(!canSave)
+                }
                 Button(isEditing ? "保存" : "创建") {
-                    saveAndDismiss()
+                    saveAndDismiss(connectAfterSave: false)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -481,7 +487,7 @@ struct SessionEditorSheet: View {
         }
     }
 
-    private func saveAndDismiss() {
+    private func saveAndDismiss(connectAfterSave: Bool = false) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName: String
         if !trimmedName.isEmpty {
@@ -595,6 +601,9 @@ struct SessionEditorSheet: View {
             clearPassword: clearStoredPassword,
             clearPassphrase: clearStoredPassphrase
         )
+        if connectAfterSave {
+            appState.openSession(session)
+        }
         dismiss()
     }
 }

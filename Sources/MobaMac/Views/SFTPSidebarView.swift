@@ -341,15 +341,18 @@ private struct SFTPBrowserContentView: View {
                     .onSubmit {
                         isEditingPath = false
                         model.navigate(to: editablePathText)
+                        appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 40)
                     }
                 Button("跳转") {
                     isEditingPath = false
                     model.navigate(to: editablePathText)
+                    appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 40)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)
                 Button {
                     isEditingPath = false
+                    appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 40)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9))

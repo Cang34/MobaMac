@@ -149,6 +149,11 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         }
     }
 
+    public func focusTerminal(forceOverTextInput: Bool = true) {
+        guard session.protocolType.usesTerminalView else { return }
+        terminalView.claimKeyboardFocus(forceOverTextInput: forceOverTextInput)
+    }
+
     public func reconnect() {
         // Reload latest session config (e.g. if user updated password policy or options in SessionEditor!)
         if let latest = appState?.allSessions.first(where: { $0.id == session.id }) {
@@ -161,6 +166,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             terminalView.feed(text: "\r\n\u{1B}[90m──────── 正在重新连接 \(session.name)... ────────\u{1B}[0m\r\n")
         }
         start()
+        focusTerminal(forceOverTextInput: true)
     }
 
     public func close() {
@@ -246,6 +252,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     public func clearTerminal() {
         terminalView.feed(text: "\u{1B}[2J\u{1B}[H")
         activeErrorCapsule = nil
+        focusTerminal(forceOverTextInput: true)
     }
 
     /// Sends text directly to the active transport (used by Snippets, AI insert, Quick Fix, Macros).
@@ -315,6 +322,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         guard let replacement = lintWarning?.suggestedReplacement else { return }
         replaceCurrentInputLine(with: replacement)
         lintWarning = nil
+        focusTerminal(forceOverTextInput: true)
     }
 
     public func confirmPendingHighRiskExecution() {
@@ -326,6 +334,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         let cr: [UInt8] = [0x0D]
         writeBytesToTransport(cr[...])
         workspaceTab?.broadcastUserInput(cr[...], from: id)
+        focusTerminal(forceOverTextInput: true)
     }
 
     public func cancelPendingHighRiskExecution() {
@@ -335,12 +344,14 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         let ctrlC: [UInt8] = [0x03]
         writeBytesToTransport(ctrlC[...])
         workspaceTab?.broadcastUserInput(ctrlC[...], from: id)
+        focusTerminal(forceOverTextInput: true)
     }
 
     public func runQuickFixFromErrorCapsule() {
         guard let cmd = activeErrorCapsule?.quickFixCommand else { return }
         activeErrorCapsule = nil
         sendTextDirect(cmd + "\r")
+        focusTerminal(forceOverTextInput: true)
     }
 
     private func replaceCurrentInputLine(with replacement: String) {

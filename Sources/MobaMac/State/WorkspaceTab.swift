@@ -55,15 +55,16 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
     }
 
     public func focusPane(_ paneId: UUID) {
-        guard panes[paneId] != nil else { return }
-        if focusedPaneId == paneId && (zoomedPaneId == nil || zoomedPaneId == paneId) {
-            return
-        }
+        guard let pane = panes[paneId] else { return }
+        let changed = (focusedPaneId != paneId) || (zoomedPaneId != nil && zoomedPaneId != paneId)
         focusedPaneId = paneId
         if let zoomed = zoomedPaneId, zoomed != paneId {
             zoomedPaneId = paneId
         }
-        appState?.objectWillChange.send()
+        pane.focusTerminal(forceOverTextInput: true)
+        if changed {
+            appState?.objectWillChange.send()
+        }
     }
 
     public func toggleZoomFocused() {
@@ -72,6 +73,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
         } else if panes.count > 1 {
             zoomedPaneId = focusedPaneId
         }
+        focusedPane?.focusTerminal(forceOverTextInput: true)
     }
 
     public func splitFocused(axis: SplitAxis, session customSession: SessionConfig? = nil) {
@@ -96,6 +98,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
         focusedPaneId = newPane.id
         newPane.start()
         appState.objectWillChange.send()
+        appState.focusActiveTerminal(forceOverTextInput: true)
     }
 
     public func applyFourPanePreset() {
@@ -124,6 +127,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
         )
         zoomedPaneId = nil
         appState.objectWillChange.send()
+        appState.focusActiveTerminal(forceOverTextInput: true)
     }
 
     public func updateSplitRatio(splitId: UUID, ratio: Double) {
@@ -154,6 +158,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
             zoomedPaneId = nil
         }
         appState?.objectWillChange.send()
+        appState?.focusActiveTerminal(forceOverTextInput: true)
         return false
     }
 
@@ -180,6 +185,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
         } else {
             isMultiExecEnabled = false
         }
+        focusedPane?.focusTerminal(forceOverTextInput: true)
     }
 
     public func toggleMultiExecParticipation(paneId: UUID) {

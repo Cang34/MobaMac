@@ -684,6 +684,7 @@ private struct AIDrawerTabView: View {
                         Button {
                             appState.activeTab?.sendTextDirect(proposal.command)
                             appState.showToast("已填入终端（未自动回车，请确认后执行）", style: .info)
+                            appState.focusActiveTerminal(forceOverTextInput: true)
                         } label: {
                             Label("填入终端输入框（不自动执行）", systemImage: "arrow.down.to.line")
                                 .frame(maxWidth: .infinity)
@@ -855,6 +856,7 @@ struct AICommandPaletteSheet: View {
                         Button("填入终端（不自动回车）") {
                             appState.activeTab?.sendTextDirect(proposal.command)
                             dismiss()
+                            appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 120)
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(appState.activeTab == nil)
@@ -956,6 +958,7 @@ struct AIDiagnosisResultSheet: View {
                                 Button("填入终端") {
                                     appState.activeTab?.sendTextDirect(cmd)
                                     dismiss()
+                                    appState.focusActiveTerminal(forceOverTextInput: true, delayMs: 120)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
