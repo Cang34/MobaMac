@@ -312,6 +312,7 @@ private struct PaneCellView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 workspaceTab.focusPane(controller.id)
+                controller.terminalView.window?.makeFirstResponder(controller.terminalView)
             }
 
             Divider()

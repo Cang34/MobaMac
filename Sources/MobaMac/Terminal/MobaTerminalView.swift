@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import MetalKit
 import SwiftUI
 import SwiftTerm
 import MobaMacCore
@@ -243,7 +244,21 @@ public final class MobaTerminalView: TerminalView {
         }
     }
 
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        // SwiftTerm mounts a plain MTKView (acceptsFirstResponder == false) on top of the canvas.
+        // Returning `self` ensures AppKit immediately grants firstResponder to MobaTerminalView on click
+        // while leaving NSScroller and the Find bar subviews completely interactive.
+        if hit is MTKView {
+            return self
+        }
+        return hit
+    }
+
     public override func mouseDown(with event: NSEvent) {
+        if let win = self.window, win.firstResponder !== self {
+            win.makeFirstResponder(self)
+        }
         onMouseDownFocus?()
         super.mouseDown(with: event)
     }
@@ -259,6 +274,10 @@ public final class MobaTerminalView: TerminalView {
     }
 
     public override func rightMouseDown(with event: NSEvent) {
+        if let win = self.window, win.firstResponder !== self {
+            win.makeFirstResponder(self)
+        }
+        onMouseDownFocus?()
         let optionHeld = event.modifierFlags.contains(.option)
         if rightClickPasteEnabled && !optionHeld {
             if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
