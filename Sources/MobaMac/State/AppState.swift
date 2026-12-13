@@ -121,6 +121,13 @@ public final class AppState: ObservableObject {
         didSet {
             saveSettings()
             applyAppearanceAndTerminalSettings()
+            if oldValue.passwordUnlockDuration != settings.passwordUnlockDuration && settings.passwordUnlockDuration == .onceOnly {
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.localAuthVault.lockNow()
+                    self.isCredentialVaultUnlocked = false
+                }
+            }
         }
     }
 
@@ -319,7 +326,15 @@ public final class AppState: ObservableObject {
 
     public func authorizeLocalVault(for sessionName: String) async -> Bool {
         let duration = settings.passwordUnlockDuration
-        let reason = "验证本机密码或触控 ID，以自动填充「\(sessionName)」的登录密码（\(duration.displayName)内免重复验证）"
+        let reason: String
+        switch duration {
+        case .untilAppQuit:
+            reason = "验证本机密码或触控 ID，本次启动期间始终免输「\(sessionName)」等已保存的主机密码"
+        case .onceOnly:
+            reason = "验证本机密码或触控 ID，以允许本次连接自动填充「\(sessionName)」的登录密码"
+        default:
+            reason = "验证本机密码或触控 ID，以自动填充「\(sessionName)」的登录密码（\(duration.displayName)）"
+        }
         let ok = await localAuthVault.ensureUnlocked(duration: duration, reason: reason)
         isCredentialVaultUnlocked = await localAuthVault.isCurrentlyUnlocked()
         focusActiveTerminal(forceOverTextInput: true, delayMs: 120)

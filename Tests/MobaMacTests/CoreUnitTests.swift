@@ -271,6 +271,18 @@ struct CoreUnitTests {
         #expect(r4 == true)
         #expect(eval.count == 3)
         #expect(await vault.isCurrentlyUnlocked(now: t0.addingTimeInterval(999_999)) == true)
+
+        // Default setting is .untilAppQuit ("始终允许")
+        #expect(AppSettings().passwordUnlockDuration == .untilAppQuit)
+
+        // .onceOnly ("允许一次") prompts every time and does not leave the vault unlocked
+        let r5 = await vault.ensureUnlocked(duration: .onceOnly, now: t0.addingTimeInterval(1010))
+        #expect(r5 == true)
+        #expect(eval.count == 4)
+        #expect(await vault.isCurrentlyUnlocked(now: t0.addingTimeInterval(1011)) == false)
+        let r6 = await vault.ensureUnlocked(duration: .onceOnly, now: t0.addingTimeInterval(1012))
+        #expect(r6 == true)
+        #expect(eval.count == 5)
     }
 
     @Test("PasswordAuthPolicy enforces alwaysPrompt (no Keychain auto-fill, ControlPersist=no) vs cachedAfterLocalAuth")

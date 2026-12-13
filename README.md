@@ -2,9 +2,11 @@
 
 面向 macOS（Apple Silicon / macOS 14+）的原生全能终端与运维工作台，融合 MobaXterm 的高效率工作流（SSH + 自动跟随 SFTP + 会话树 + 监控 + 分屏广播 + 多协议）、现代 macOS 原生界面与性能，以及本地离线智能命令补全、纠错与高危防护。
 
+![MobaMac 主工作台全景：SSH 终端 + 自动跟随 SFTP + 行内灰字补全 + 底部零 Agent 实时监控](docs/images/01-workbench-hero.png)
+
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.4.dmg`，Apple Silicon, macOS 14+）：
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.5.dmg`，Apple Silicon, macOS 14+）：
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -13,10 +15,27 @@
 xattr -cr /Applications/MobaMac.app
 ```
 
+## 界面与功能示意图
+
+### 递归分屏 + MultiExec 同步广播 + 右侧效率抽屉
+支持标签页内任意左右/上下拆分与四分屏网格，开启 MultiExec 时自带醒目橙色边框与「一键排除生产主机」安全护栏；右侧可折叠抽屉集成参数化快捷命令、操作宏录制回放与 SSH 端口转发隧道。
+
+![MobaMac 递归分屏、MultiExec 同步广播安全护栏与右侧快捷命令/SSH 隧道抽屉](docs/images/02-split-multiexec-tools.png)
+
+### 本地离线智能护栏 & 凭据加密双模式
+所有高危拦截、报错诊断与超时快捷重连提示条均位于终端画布外侧，绝不遮挡命令行；凭据采用 Apple `CryptoKit` AES-256-GCM 硬件绑定加密存储，默认「始终允许（本次启动期间触控 ID / 本机密码验 1 次免输）」，同时单独提供「允许一次」与单主机「每次手动输入密码」策略。
+
+![MobaMac 本地离线高危命令拦截、报错胶囊、按 R 键重连与 AES-256-GCM 凭据双模式](docs/images/03-intelligence-security.png)
+
+### 原生架构示意图
+纯 Swift 6 + SwiftUI + AppKit + SwiftTerm（Metal GPU 加速），基于 OpenSSH ControlMaster 单通道复用终端、原生 SFTP v3、零 Agent `/proc` 监控与隧道转发。
+
+![MobaMac 原生架构示意图](docs/images/04-architecture.png)
+
 ## 核心特性一览
 
 ### Phase 1 — 核心 SSH + SFTP 工作台
-- **会话管理与凭据安全**：无限级文件夹树、拖拽整理、环境色标（生产/测试/网络设备/开发）、收藏与最近连接、`~/.ssh/config`（含 `Include`）实时只读同步与一键克隆托管、macOS Keychain 托管密码/私钥口令、跳板机（`ProxyJump` 或关联已有会话）与老旧设备加密算法兼容开关。
+- **会话管理与凭据安全**：无限级文件夹树、拖拽整理、环境色标（生产/测试/网络设备/开发）、收藏与最近连接、`~/.ssh/config`（含 `Include`）实时只读同步与一键克隆托管、本机 AES-256-GCM 硬件绑定加密凭据库（默认「始终允许」、单独列出「允许一次」、支持单主机「每次手动输入密码」）、跳板机（`ProxyJump` 或关联已有会话）与老旧设备加密算法兼容开关。
 - **OpenSSH ControlMaster 复用 + `SSH_ASKPASS`**：终端、SFTP、底部资源监控与 SSH 隧道复用同一主控连接；无秘密落盘的一次性本地 Unix Socket 凭据桥接，支持主机指纹确认与交互重试。
 - **原生 Swift SFTP v3 二进制客户端**：直接实现 SFTP v3 协议（非脆弱文本解析），支持目录自动跟随（OSC 7 + `cd` + 提示符识别 + `REALPATH` 校验）、面包屑与路径直达、Finder 拖拽上传、多文件/递归目录并发分块传输、进度与速度队列、可视化 `chmod`、内置轻量编辑器以及**双击外部编辑器（VS Code / Cursor / Zed / TextEdit）保存自动回传**。
 
@@ -35,7 +54,7 @@ xattr -cr /Applications/MobaMac.app
   - 拼写与危险语法提示（`systmctl`、`gti`、`rm -rf/` 等）；
   - **高危命令拦截**：对 `rm -rf /`、`rm -rf *`、`mkfs.*`、`dd of=/dev/...`、`iptables -F`、`reboot` 等在回车发送前强拦截确认；
   - **报错胶囊建议**：位于终端画布底部外侧（不遮挡命令行），自动识别 `Permission denied`（一键 `sudo`）、缺少 `netstat`/`ifconfig`、`Address already in use`、`No space left on device` 等。
-- **可选 AI 增强（默认关闭）**：支持任意 OpenAI 兼容 API 或本地 Ollama，API Key 存入 Keychain，发送日志前自动脱敏私钥/Token/密码；支持 `⌘I` 自然语言转命令（仅填入不自动执行）与选中报错一键排障。
+- **可选 AI 增强（默认关闭）**：支持任意 OpenAI 兼容 API 或本地 Ollama，API Key 加密存储于本机凭据库，发送日志前自动脱敏私钥/Token/密码；支持 `⌘I` 自然语言转命令（仅填入不自动执行）与选中报错一键排障。
 - **全协议扩展**：本地 Shell、SSH、**串口**（`IOKit` 自动枚举 `/dev/cu.*` + `termios`/`IOSSIOSPEED`）、**Telnet**（纯 Swift `NWConnection` RFC 854 `NAWS`/`TTYPE`/`ECHO`/`SGA`）、**VNC**（纯 Swift RFB 3.3/3.8 + CoreGraphics 标签页内原生渲染与键鼠/剪贴板同步）、**RDP**（生成 `.rdp` 唤起 macOS Windows App）。
 
 ## 常用快捷键
@@ -64,6 +83,6 @@ xattr -cr /Applications/MobaMac.app
 # 编译打包独立可双击运行的 dist/MobaMac.app
 ./scripts/build_app.sh
 
-# 同时生成安装包 dist/MobaMac-1.0.4.dmg
+# 同时生成安装包 dist/MobaMac-1.0.5.dmg
 ./scripts/build_app.sh --dmg
 ```

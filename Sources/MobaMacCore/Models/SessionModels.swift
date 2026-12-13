@@ -109,7 +109,7 @@ public enum PasswordAuthPolicy: String, Codable, CaseIterable, Sendable, Identif
 
     public var displayName: String {
         switch self {
-        case .cachedAfterLocalAuth: return "校验一次本机密码后一段时间内免输"
+        case .cachedAfterLocalAuth: return "校验本机密码后免输（默认始终允许）"
         case .alwaysPrompt: return "每次连接都手动输入密码"
         }
     }

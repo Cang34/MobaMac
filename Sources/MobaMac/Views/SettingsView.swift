@@ -103,19 +103,25 @@ struct SettingsView: View {
     private var sftpAndEditorTab: some View {
         Form {
             Section("密码与本机安全校验") {
-                Picker("本机密码/触控 ID 验证后免密有效期", selection: $appState.settings.passwordUnlockDuration) {
+                Picker("本机密码 / 触控 ID 授权方式", selection: $appState.settings.passwordUnlockDuration) {
                     ForEach(PasswordUnlockDuration.allCases) { dur in
                         Text(dur.displayName).tag(dur)
                     }
                 }
 
                 HStack {
-                    Label(
-                        appState.isCredentialVaultUnlocked ? "当前状态：已解锁（免密有效期内）" : "当前状态：已锁定（下次免密连接时将校验本机密码）",
-                        systemImage: appState.isCredentialVaultUnlocked ? "lock.open.fill" : "lock.fill"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(appState.isCredentialVaultUnlocked ? .green : .secondary)
+                    if appState.settings.passwordUnlockDuration == .onceOnly {
+                        Label("当前模式：允许一次（每次连接免密主机前均需校验本机密码）", systemImage: "person.badge.key.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Label(
+                            appState.isCredentialVaultUnlocked ? "当前状态：已解锁（免密有效期内）" : "当前状态：待验证（首次免密连接时校验 1 次本机密码）",
+                            systemImage: appState.isCredentialVaultUnlocked ? "lock.open.fill" : "lock.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(appState.isCredentialVaultUnlocked ? .green : .secondary)
+                    }
                     Spacer()
                     if appState.isCredentialVaultUnlocked {
                         Button("立即锁定") {
@@ -125,7 +131,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("可在新建或编辑任意 SSH 主机时，单独选择「校验一次本机密码后免输」或「每次连接都手动输入密码」。")
+                Text("默认「始终允许（本次启动期间免输）」：验证 1 次触控 ID 或本机密码即可免密连接所有已保存主机；也可单独切换为「允许一次」或指定限时，或在单个主机中设为每次手动输入服务器密码。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

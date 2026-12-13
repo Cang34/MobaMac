@@ -336,7 +336,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         syntaxHighlightEnabled: Bool = true,
         remoteMonitorEnabled: Bool = true,
         rightDrawerTab: RightDrawerTab = .snippets,
-        passwordUnlockDuration: PasswordUnlockDuration = .minutes30,
+        passwordUnlockDuration: PasswordUnlockDuration = .untilAppQuit,
         commandIntelligenceEnabled: Bool = true,
         highRiskGuardForProductionOnly: Bool = false,
         aiEnabled: Bool = false,

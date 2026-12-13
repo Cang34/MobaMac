@@ -210,13 +210,13 @@ struct SessionEditorSheet: View {
                         }
                     }
 
-                    Picker("本机校验免密有效期", selection: $appState.settings.passwordUnlockDuration) {
+                    Picker("本机密码 / 触控 ID 授权", selection: $appState.settings.passwordUnlockDuration) {
                         ForEach(PasswordUnlockDuration.allCases) { dur in
                             Text(dur.displayName).tag(dur)
                         }
                     }
 
-                    Text("首次连接时验证一次 Mac 本机密码或触控 ID，在有效期内连接免密托管的主机均无需重复输入密码。")
+                    Text("默认「始终允许」仅需验证 1 次本机密码即可在本次运行期间免输；选择「允许一次」则每次连接前单独校验本机密码。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {

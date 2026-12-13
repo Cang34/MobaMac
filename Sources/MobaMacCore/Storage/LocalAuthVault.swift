@@ -2,31 +2,34 @@ import Foundation
 import LocalAuthentication
 
 public enum PasswordUnlockDuration: String, Codable, CaseIterable, Sendable, Identifiable {
+    case untilAppQuit
+    case onceOnly
     case minutes15
     case minutes30
     case hour1
     case hours4
-    case untilAppQuit
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .minutes15: return "15 分钟"
-        case .minutes30: return "30 分钟"
-        case .hour1: return "1 小时"
-        case .hours4: return "4 小时"
-        case .untilAppQuit: return "本次启动期间有效"
+        case .untilAppQuit: return "始终允许（本次启动期间免输）"
+        case .onceOnly: return "允许一次（仅本次连接有效）"
+        case .minutes15: return "15 分钟内免输"
+        case .minutes30: return "30 分钟内免输"
+        case .hour1: return "1 小时内免输"
+        case .hours4: return "4 小时内免输"
         }
     }
 
     public var timeInterval: TimeInterval? {
         switch self {
+        case .untilAppQuit: return nil
+        case .onceOnly: return 0
         case .minutes15: return 15 * 60
         case .minutes30: return 30 * 60
         case .hour1: return 60 * 60
         case .hours4: return 4 * 60 * 60
-        case .untilAppQuit: return nil
         }
     }
 }
@@ -93,7 +96,7 @@ public actor LocalAuthVault {
         now: Date? = nil
     ) async -> Bool {
         let checkTime = now ?? Date()
-        if isCurrentlyUnlocked(now: checkTime) {
+        if duration != .onceOnly && isCurrentlyUnlocked(now: checkTime) {
             return true
         }
 
@@ -110,13 +113,20 @@ public actor LocalAuthVault {
         inFlightTask = nil
 
         if passed {
-            let unlockStart = now ?? Date()
-            if let seconds = duration.timeInterval {
+            switch duration {
+            case .onceOnly:
+                // Single-use approval: do not cache unlock state for subsequent connections
                 unlockedForSession = false
-                unlockedUntil = unlockStart.addingTimeInterval(seconds)
-            } else {
+                unlockedUntil = nil
+            case .untilAppQuit:
                 unlockedForSession = true
                 unlockedUntil = nil
+            default:
+                if let seconds = duration.timeInterval {
+                    let unlockStart = now ?? Date()
+                    unlockedForSession = false
+                    unlockedUntil = unlockStart.addingTimeInterval(seconds)
+                }
             }
         }
         return passed
