@@ -109,6 +109,24 @@ public final class AppState: ObservableObject {
     public let credentialStore: CredentialStore
     public let localAuthVault = LocalAuthVault()
     public let commandHistoryStore: CommandHistoryStore
+    public let operationLog: OperationLog
+    @Published var pasteReview: PasteReview?
+    @Published var historyPane: TerminalTabController?
+    private var didRestore = false
+    let updater = UpdateController()
+    @Published var showUpdater = false
+
+    func checkUpdates(automatic: Bool = false) {
+        if !automatic { showUpdater = true }
+        updater.check(automatic: automatic) { [weak self] in self?.showUpdater = true }
+    }
+
+    func startup() {
+        guard !didRestore else { return }
+        didRestore = true
+        restoreLastWorkspace()
+        if settings.checkForUpdates { checkUpdates(automatic: true) }
+    }
     public let tunnelManager = SSHTunnelManager()
     public let aiService = AIAssistantService()
     public let rdpLauncher = RDPLauncher()
@@ -121,6 +139,7 @@ public final class AppState: ObservableObject {
     @Published public var settings: AppSettings {
         didSet {
             saveSettings()
+            if !settings.restoreWorkspace && oldValue.restoreWorkspace { saveWorkspace() }
             applyAppearanceAndTerminalSettings()
             if oldValue.passwordUnlockDuration != settings.passwordUnlockDuration && settings.passwordUnlockDuration == .onceOnly {
                 Task { [weak self] in
@@ -168,6 +187,7 @@ public final class AppState: ObservableObject {
     @Published public var tunnelStatuses: [UUID: SSHTunnelRuntimeStatus] = [:]
     @Published public var tunnelLogs: [UUID: [String]] = [:]
 
+    private var transferControls: [UUID: TransferControl] = [:]
     private var transferTasks: [UUID: Task<Void, Never>] = [:]
     private var sshConfigWatcher: SSHConfigWatcher?
     private let sshConfigParser = SSHConfigParser()
@@ -178,6 +198,7 @@ public final class AppState: ObservableObject {
         credentialStore: CredentialStore = EncryptedVaultCredentialStore.shared
     ) {
         self.persistence = persistence
+        self.operationLog = OperationLog(base: persistence.paths.baseDirectory)
         self.productivityPersistence = ProductivityPersistence(paths: persistence.paths)
         self.credentialStore = credentialStore
         self.commandHistoryStore = CommandHistoryStore(
@@ -843,13 +864,37 @@ public final class AppState: ObservableObject {
 
     // MARK: - Transfer Queue
 
-    public func registerTransfer(_ item: SFTPTransferItem, task: Task<Void, Never>) {
+    func pauseOrResume(_ id: UUID) {
+        guard let idx = transfers.firstIndex(where: { $0.id == id }), transfers[idx].isActive,
+              let control = transferControls[id] else { return }
+        transfers[idx].isPaused.toggle()
+        control.setPaused(transfers[idx].isPaused)
+    }
+
+    func canResume(_ id: UUID) -> Bool { (transferControls[id]?.resumeOffset ?? 0) > 0 }
+
+    func retryTransfer(_ item: SFTPTransferItem) {
+        guard let control = transferControls[item.id], transferTasks[item.id] == nil else { return }
+        guard let model = allPanes.compactMap(\.sftpModel).first(where: {
+            $0.session.id == item.sessionId && $0.session.historyHostKey == control.hostKey && $0.connectionState == .connected
+        }) else {
+            showToast("请先重新连接原来的 SFTP 会话", style: .warning)
+            return
+        }
+        control.setPaused(false)
+        model.enqueue(item, retry: control)
+    }
+
+    func registerTransfer(_ item: SFTPTransferItem, task: Task<Void, Never>, control: TransferControl) {
+        transfers.removeAll { $0.id == item.id }
+        transferControls[item.id] = control
         transfers.insert(item, at: 0)
         transferTasks[item.id] = task
         if transfers.count > 30 {
             let completed = transfers.filter { !$0.isActive }
             if let oldest = completed.last {
                 transfers.removeAll { $0.id == oldest.id }
+                transferControls[oldest.id] = nil
             }
         }
     }
@@ -866,6 +911,11 @@ public final class AppState: ObservableObject {
         transferTasks.removeValue(forKey: id)
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[idx].status = status
+        transfers[idx].isPaused = false
+        switch status {
+        case .failed: break // keep resumable state until retry or explicit queue cleanup
+        default: transferControls[id] = nil
+        }
         transfers[idx].bytesPerSecond = 0
         if case .completed = status {
             transfers[idx].bytesTransferred = transfers[idx].totalBytes
@@ -874,14 +924,10 @@ public final class AppState: ObservableObject {
 
     public func cancelTransfer(id: UUID) {
         transferTasks[id]?.cancel()
-        transferTasks.removeValue(forKey: id)
-        if let idx = transfers.firstIndex(where: { $0.id == id }) {
-            transfers[idx].status = .cancelled
-            transfers[idx].bytesPerSecond = 0
-        }
     }
 
     public func clearFinishedTransfers() {
+        for item in transfers where !item.isActive { transferControls[item.id] = nil }
         transfers.removeAll { !$0.isActive }
     }
 

@@ -28,6 +28,9 @@ struct SettingsView: View {
 
                 intelligenceAndAITab
                     .tabItem { Label("智能与 AI", systemImage: "sparkles") }
+
+                workspaceTab
+                    .tabItem { Label("工作区", systemImage: "rectangle.split.3x1") }
             }
             .padding(14)
 
@@ -46,6 +49,36 @@ struct SettingsView: View {
         .onAppear {
             hasStoredAIKey = appState.hasStoredAIApiKey()
         }
+    }
+
+    private var workspaceTab: some View {
+        Form {
+            Section("启动与更新") {
+                Toggle("恢复上次退出时的标签和分屏，手动重连", isOn: $appState.settings.restoreWorkspace)
+                Toggle("启动时自动检查 GitHub 更新（每天最多一次）", isOn: $appState.settings.checkForUpdates)
+                Text("更新需手动确认。随时可通过 MobaMac 菜单检查更新。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("终端操作") {
+                Toggle("使用 Ctrl+R 搜索本机命令历史", isOn: $appState.settings.historyShortcut)
+                Toggle("按主机和日期保存本地操作日志", isOn: $appState.settings.operationLogs)
+                Text("只记录连接事件和提交的命令。会过滤常见凭据，仍可能包含业务信息。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("打开日志目录") {
+                    let folder = appState.operationLog.directory
+                    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                    NSWorkspace.shared.open(folder)
+                }
+            }
+            Section("SFTP 传输") {
+                Picker("每项新任务限速", selection: $appState.settings.transferLimitKiB) {
+                    Text("不限速").tag(0)
+                    Text("512 KiB/s").tag(512)
+                    ForEach([1, 2, 5, 10, 20, 50], id: \.self) { mb in Text("\(mb) MiB/s").tag(mb * 1024) }
+                }
+            }
+        }.formStyle(.grouped)
     }
 
     private var terminalAndAppearanceTab: some View {

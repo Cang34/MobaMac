@@ -260,3 +260,65 @@ extension SFTPIntegrationTests {
         await client.disconnect()
     }
 }
+
+extension SFTPIntegrationTests {
+    @Test("Interrupted transfers resume at a confirmed prefix on a new channel", arguments: [true, false])
+    func resume(upload: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("source")
+        let dst = root.appendingPathComponent("target")
+        var data = Data()
+        for i in 0..<16 { data.append(Data(repeating: UInt8(i), count: 65536)) }
+        let original = Data("prior contents".utf8)
+        try data.write(to: src)
+        try original.write(to: dst)
+        let client = SFTPClient(windowSize: 2)
+        let control = TransferControl(limitKiB: 2048)
+        try await client.connectExecutable(executable: "/usr/libexec/sftp-server")
+        let interrupt: @Sendable (Int64, Int64) -> Void = { bytes, _ in
+            if bytes == 262144 { Task { await client.disconnect() } }
+        }
+        do {
+            if upload { try await client.uploadFile(localURL: src, remotePath: dst.path, control: control, progress: interrupt) }
+            else { try await client.downloadFile(remotePath: src.path, localURL: dst, control: control, progress: interrupt) }
+            Issue.record("Expected interruption")
+        } catch is SFTPError {}
+        #expect(try Data(contentsOf: dst) == original)
+        #expect(control.resumeOffset >= 262144 && control.resumeOffset < 1048576)
+        let confirmed = control.resumeOffset
+        let resumed = SFTPClient()
+        try await resumed.connectExecutable(executable: "/usr/libexec/sftp-server")
+        let check: @Sendable (Int64, Int64) -> Void = { done, _ in
+            if done > 0 { #expect(done >= confirmed) }
+        }
+        if upload { try await resumed.uploadFile(localURL: src, remotePath: dst.path, control: control, progress: check) }
+        else { try await resumed.downloadFile(remotePath: src.path, localURL: dst, control: control, progress: check) }
+        #expect(control.resumeOffset == 0)
+        #expect(try Data(contentsOf: dst) == data)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
+        await resumed.disconnect()
+    }
+
+    @Test("Rate limit, pause cancellation and out-of-order acknowledgement")
+    func transferControl() async throws {
+        let control = TransferControl(limitKiB: 1024)
+        control.setPaused(true)
+        let task = Task { try await control.permit(bytes: 1024) }
+        try await Task.sleep(for: .milliseconds(40))
+        task.cancel()
+        do { try await task.value; Issue.record("A paused transfer should not finish") } catch is CancellationError {}
+        control.setPaused(false)
+        let start = ContinuousClock.now
+        try await control.permit(bytes: 131072)
+        #expect(ContinuousClock.now - start >= .milliseconds(110))
+        let sample = TransferControl.Identity(local: URL(fileURLWithPath: "/dev/null"), remote: "sample", attributes: nil, upload: true)
+        _ = try control.begin(sample)
+        control.acknowledge(start: 65536, count: 65536)
+        #expect(!control.preserve(sample, temporary: "test", error: SFTPError.notConnected))
+        control.acknowledge(start: 0, count: 65536)
+        #expect(control.preserve(sample, temporary: "test", error: SFTPError.notConnected))
+        #expect(control.resumeOffset == 131072)
+    }
+}

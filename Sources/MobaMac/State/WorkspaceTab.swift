@@ -249,7 +249,11 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
     public func sendCommand(_ command: String, execute: Bool, broadcastToMultiExec: Bool,
                             pendingLine: String = "") -> Bool {
         guard let source = focusedPane else { return false }
-        let broadcast = broadcastToMultiExec && isMultiExecEnabled
+        guard !broadcastToMultiExec || isMultiExecEnabled else {
+            appState?.showToast("广播已关闭，命令未发送", style: .warning)
+            return false
+        }
+        let broadcast = broadcastToMultiExec
         let targets = broadcast ? broadcastTargets : [source]
         guard !targets.isEmpty else {
             appState?.showToast("没有已勾选的可用终端", style: .warning)

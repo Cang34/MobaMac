@@ -70,6 +70,16 @@ public final class MobaTerminalView: TerminalView {
     public var onCopyToast: ((String) -> Void)?
     public var onAskAIExplainSelection: ((String) -> Void)?
     public var onMouseDownFocus: (() -> Void)?
+    var onReviewPaste: ((String) -> Void)?
+
+    public override func paste(_ sender: Any) {
+        if let text = NSPasteboard.general.string(forType: .string),
+           text.contains(where: \.isNewline), let onReviewPaste {
+            onReviewPaste(text)
+            return
+        }
+        super.paste(sender)
+    }
 
     // Inline Fish-style ghost text callbacks
     public var onAcceptGhostFull: (() -> Void)?

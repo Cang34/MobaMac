@@ -771,7 +771,7 @@ private struct SFTPTransferQueueView: View {
                 HStack {
                     Text("\(Formatters.fileSize(UInt64(max(0, item.bytesTransferred)))) / \(Formatters.fileSize(UInt64(max(0, item.totalBytes))))")
                     Spacer()
-                    Text(Formatters.transferSpeed(item.bytesPerSecond))
+                    Text(item.isPaused ? "已暂停" : Formatters.transferSpeed(item.bytesPerSecond))
                 }
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -790,11 +790,17 @@ private struct SFTPTransferQueueView: View {
     private func statusAccessory(_ item: SFTPTransferItem) -> some View {
         switch item.status {
         case .queued, .running:
+            Button { appState.pauseOrResume(item.id) } label: {
+                Image(systemName: item.isPaused ? "play.circle.fill" : "pause.circle.fill")
+                    .font(.system(size: 16)).frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(item.isPaused ? "继续传输" : "暂停传输")
             Button {
                 appState.cancelTransfer(id: item.id)
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 11))
+                    .font(.system(size: 16)).frame(width: 22, height: 22)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -808,9 +814,8 @@ private struct SFTPTransferQueueView: View {
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
         case .failed:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
+            Button(appState.canResume(item.id) ? "续传" : "重试") { appState.retryTransfer(item) }
+                .controlSize(.small)
         }
     }
 }

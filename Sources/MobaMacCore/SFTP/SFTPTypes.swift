@@ -20,6 +20,7 @@ public struct SFTPTransferItem: Identifiable, Equatable, Sendable {
     public let fileName: String
     public let localPath: String
     public let remotePath: String
+    public var isPaused = false
     public var bytesTransferred: Int64
     public var totalBytes: Int64
     public var bytesPerSecond: Double

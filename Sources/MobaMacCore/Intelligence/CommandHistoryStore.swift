@@ -156,12 +156,16 @@ public final class CommandHistoryStore: @unchecked Sendable {
     }
 
     public func recentCommands(hostKey: String, limit: Int = 20) -> [CommandHistoryEntry] {
+        search("", hostKey: hostKey, limit: limit)
+    }
+
+    public func search(_ query: String, hostKey: String?, limit: Int = 80) -> [CommandHistoryEntry] {
         lock.withLock {
             guard let db else { return [] }
             let sql = """
             SELECT host_key, command, frequency, last_used_at
             FROM command_history
-            WHERE host_key = ?1
+            WHERE (?1 IS NULL OR host_key = ?1) AND instr(lower(command), lower(?3)) > 0
             ORDER BY last_used_at DESC
             LIMIT ?2;
             """
@@ -170,8 +174,10 @@ public final class CommandHistoryStore: @unchecked Sendable {
             defer { sqlite3_finalize(stmt) }
 
             let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            sqlite3_bind_text(stmt, 1, hostKey, -1, transient)
-            sqlite3_bind_int(stmt, 2, Int32(limit))
+            if let hostKey { sqlite3_bind_text(stmt, 1, hostKey, -1, transient) }
+            else { sqlite3_bind_null(stmt, 1) }
+            sqlite3_bind_int(stmt, 2, Int32(clamping: max(1, limit)))
+            sqlite3_bind_text(stmt, 3, query, -1, transient)
 
             var results: [CommandHistoryEntry] = []
             while sqlite3_step(stmt) == SQLITE_ROW {

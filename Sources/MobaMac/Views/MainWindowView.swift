@@ -16,6 +16,9 @@ struct MainWindowView: View {
             || appState.snippetFillContext != nil
             || appState.activeAuthPrompt != nil
             || appState.builtInEditor != nil
+            || appState.historyPane != nil
+            || appState.showUpdater
+            || appState.pasteReview != nil
     }
 
     var body: some View {
@@ -85,6 +88,9 @@ struct MainWindowView: View {
                 .environmentObject(appState)
                 .interactiveDismissDisabled(true)
         }
+        .sheet(isPresented: $appState.showUpdater) { UpdateView(updater: appState.updater) }
+        .sheet(item: $appState.pasteReview) { PasteReviewView(review: $0) }
+        .sheet(item: $appState.historyPane) { HistorySearchView(pane: $0).environmentObject(appState) }
         .sheet(item: $appState.builtInEditor) { doc in
             BuiltInEditorSheet(document: doc)
                 .environmentObject(appState)

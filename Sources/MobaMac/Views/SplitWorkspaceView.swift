@@ -6,6 +6,7 @@ import MobaMacCore
 /// and MultiExec synchronization guardrails.
 struct SplitWorkspaceView: View {
     @ObservedObject var workspaceTab: WorkspaceTab
+    @State private var historyMonitor: Any?
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
@@ -53,6 +54,19 @@ struct SplitWorkspaceView: View {
             } else {
                 SplitNodeRecursiveView(node: workspaceTab.layout, workspaceTab: workspaceTab)
             }
+        }
+        .onAppear { [workspaceTab] in
+            guard historyMonitor == nil else { return }
+            historyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak workspaceTab] event in
+                guard event.modifierFlags.intersection([.command, .option, .shift, .control, .function]) == .control,
+                      event.charactersIgnoringModifiers?.lowercased() == "r",
+                      let pane = workspaceTab?.focusedPane, pane.handleHistoryShortcut(event) else { return event }
+                return nil
+            }
+        }
+        .onDisappear {
+            if let historyMonitor { NSEvent.removeMonitor(historyMonitor) }
+            historyMonitor = nil
         }
     }
 }

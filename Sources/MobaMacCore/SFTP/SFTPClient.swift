@@ -557,8 +557,33 @@ public actor SFTPClient {
         guard connection == connectionID, isConnected else { throw SFTPError.notConnected }
     }
 
+    // Match the block immediately before the checkpoint on both sides before appending.
+    private func verifyBoundary(local: URL, remote: String, offset: UInt64, connection: UUID) async throws {
+        let length = Int(min(offset, UInt64(Self.chunkSize)))
+        let start = offset - UInt64(length)
+        let input = try FileHandle(forReadingFrom: local)
+        defer { try? input.close() }
+        try input.seek(toOffset: start)
+        let bytes = try input.read(upToCount: length)
+        let handle = try await openFile(path: remote, flags: [.read])
+        let block: Data
+        do {
+            block = try await readBlock(handle, offset: start, length: length, connection: connection)
+        } catch {
+            if connection == connectionID { try? await closeHandle(handle) }
+            throw error
+        }
+        try checkTransfer(connection)
+        try await closeHandle(handle)
+        guard block.count == length, bytes == block else {
+            throw SFTPError.protocolError("续传位置的数据不一致，原件已保留，请重新传输")
+        }
+    }
+
     // Only the final rename touches the destination. Never emulate overwrite by unlinking it.
-    private func stagedWrite(to path: String, size: UInt64, expected: SFTPFileAttributes? = nil, body: (Data) async throws -> Void) async throws {
+    private func stagedWrite(to path: String, size: UInt64, expected: SFTPFileAttributes? = nil,
+                             source: URL? = nil, control: TransferControl? = nil,
+                             body: (Data, UInt64) async throws -> Void) async throws {
         let connection = connectionID
         try checkTransfer(connection)
         let original = try await metadata(at: path)
@@ -574,14 +599,28 @@ public actor SFTPClient {
             }
         }
         let parent = (path as NSString).deletingLastPathComponent
-        let temp = Self.joinRemotePath(parent.isEmpty ? "." : parent, ".mobamac-\(UUID()).part")
+        let identity = source.map { TransferControl.Identity(local: $0, remote: path, attributes: original, upload: true) }
+        let resume = try identity.flatMap { try control?.begin($0) }
+        let temp = resume?.temporary ?? Self.joinRemotePath(parent.isEmpty ? "." : parent, ".mobamac-\(UUID()).part")
+        if let resume {
+            guard let partial = try await metadata(at: temp), partial.isRegularFile,
+                  let length = partial.size, length >= resume.offset, length <= size else {
+                throw SFTPError.protocolError("远端临时文件已变化，请重新上传")
+            }
+            try await verifyBoundary(local: resume.identity.local, remote: temp,
+                                     offset: resume.offset, connection: connection)
+        }
         try checkTransfer(connection)
-        let handle = try await openFile(path: temp, flags: [.write, .creat, .excl],
+        let handle = try await openFile(path: temp, flags: resume == nil ? [.write, .creat, .excl] : [.write],
                                         attributes: .init(permissions: 0o600))
         var needsClose = true
         do {
             try checkTransfer(connection)
-            try await body(handle)
+            try await body(handle, resume?.offset ?? 0)
+            if let identity, let source,
+               identity != TransferControl.Identity(local: source, remote: path, attributes: original, upload: true) {
+                throw SFTPError.protocolError("上传时源文件有变化，未替换原件")
+            }
             try checkTransfer(connection)
             needsClose = false
             try await closeHandle(handle)
@@ -606,10 +645,13 @@ public actor SFTPClient {
                 SFTPPacketBuilder.makeRename(requestId: $0, oldPath: temp, newPath: path, replace: original != nil)
             }
             try expectOK(response)
+            control?.reset()
         } catch {
+            let keep = identity.map { control?.preserve($0, temporary: temp, error: error) == true } ?? false
+            if !keep { control?.reset() }
             if connection == connectionID {
                 if needsClose { try? await closeHandle(handle) }
-                try? await removeFile(temp)
+                if !keep { try? await removeFile(temp) }
             }
             throw error
         }
@@ -617,7 +659,7 @@ public actor SFTPClient {
 
     public func writeData(_ data: Data, to remotePath: String, expected: SFTPFileAttributes? = nil) async throws {
         let connection = connectionID
-        try await stagedWrite(to: remotePath, size: UInt64(data.count), expected: expected) { handle in
+        try await stagedWrite(to: remotePath, size: UInt64(data.count), expected: expected) { handle, _ in
             for offset in stride(from: 0, to: data.count, by: 32768) {
                 try checkTransfer(connection)
                 let chunk = Data(data.dropFirst(offset).prefix(32768))
@@ -630,7 +672,7 @@ public actor SFTPClient {
     }
 
     public func downloadFile(
-        remotePath: String, localURL: URL,
+        remotePath: String, localURL: URL, control: TransferControl? = nil,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let connection = connectionID
@@ -645,22 +687,43 @@ public actor SFTPClient {
         if let original, original[.type] as? FileAttributeType != .typeRegular {
             throw SFTPError.protocolError("只允许覆盖普通文件")
         }
-        let temp = parent.appendingPathComponent(".mobamac-\(UUID()).part")
-        let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        let identity = TransferControl.Identity(local: localURL, remote: remotePath, attributes: attrs, upload: false)
+        let resume = try control?.begin(identity)
+        let temp = resume.map { URL(fileURLWithPath: $0.temporary) }
+            ?? parent.appendingPathComponent(".mobamac-\(UUID()).part")
+        if let resume {
+            let values = try fm.attributesOfItem(atPath: temp.path)
+            guard let inode = resume.localInode, (values[.systemFileNumber] as? NSNumber)?.uint64Value == inode,
+                  let size = (values[.size] as? NSNumber)?.uint64Value, size >= resume.offset, size <= (attrs.size ?? size) else {
+                throw SFTPError.protocolError("本地临时文件已变化，请重新下载")
+            }
+            try await verifyBoundary(local: temp, remote: remotePath, offset: resume.offset, connection: connection)
+        }
+        let flags = O_WRONLY | O_NOFOLLOW | (resume == nil ? O_CREAT | O_EXCL : 0)
+        let fd = Darwin.open(temp.path, flags, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? output.close(); try? fm.removeItem(at: temp) }
+        var keep = resume != nil
+        defer {
+            try? output.close()
+            if !keep { try? fm.removeItem(at: temp); control?.reset() }
+        }
         let handle = try await openFile(path: remotePath, flags: [.read])
         var needsClose = true
         do {
-            let offset = try await readChunks(handle, size: attrs.size, output: output,
-                                              connection: connection, progress: progress)
+            let offset = try await readChunks(handle, size: attrs.size, output: output, connection: connection,
+                                              startAt: resume?.offset ?? 0, control: control, progress: progress)
             try checkTransfer(connection)
             needsClose = false
             try await closeHandle(handle)
             guard attrs.size == nil || attrs.size == offset else {
                 throw SFTPError.protocolError("下载大小不一致，已保留原件")
             }
+            var baseline = attrs
+            baseline.atime = nil
+            var current = try await stat(remotePath)
+            current.atime = nil
+            guard current == baseline else { throw SFTPError.protocolError("下载期间远端源文件已变化，请重试") }
             try output.synchronize()
             try output.close()
             if let perms = original?[.posixPermissions] {
@@ -673,17 +736,22 @@ public actor SFTPClient {
                 }
             }
             try checkTransfer(connection)
-            guard Darwin.rename(temp.path, localURL.path) == 0 else {
+            let result = original == nil
+                ? renamex_np(temp.path, localURL.path, UInt32(RENAME_EXCL))
+                : Darwin.rename(temp.path, localURL.path)
+            guard result == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            keep = false
         } catch {
+            keep = control?.preserve(identity, temporary: temp.path, error: error) == true
             if needsClose, connection == connectionID { try? await closeHandle(handle) }
             throw error
         }
     }
 
     public func uploadFile(
-        localURL: URL, remotePath: String, expected: SFTPFileAttributes? = nil,
+        localURL: URL, remotePath: String, expected: SFTPFileAttributes? = nil, control: TransferControl? = nil,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let connection = connectionID
@@ -692,8 +760,10 @@ public actor SFTPClient {
         let size = try input.seekToEnd()
         try input.seek(toOffset: 0)
         progress?(0, Int64(clamping: size))
-        try await stagedWrite(to: remotePath, size: size, expected: expected) { handle in
-            try await writeChunks(input, handle: handle, size: size, connection: connection, progress: progress)
+        try await stagedWrite(to: remotePath, size: size, expected: expected, source: localURL, control: control) { handle, offset in
+            try input.seek(toOffset: offset)
+            try await writeChunks(input, handle: handle, size: size, connection: connection,
+                                  startAt: offset, control: control, progress: progress)
         }
     }
 
@@ -718,10 +788,11 @@ public actor SFTPClient {
     }
 
     private func readChunks(_ handle: Data, size: UInt64?, output: FileHandle, connection: UUID,
-                            progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> UInt64 {
+                            startAt: UInt64, control: TransferControl?, progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> UInt64 {
         let limit = size ?? UInt64.max
-        var next: UInt64 = 0
-        var done: UInt64 = 0
+        var next = startAt
+        var done = startAt
+        if startAt > 0 { progress?(Int64(startAt), Int64(clamping: limit)) }
         try await withThrowingTaskGroup(of: (UInt64, Data).self) { group in
             var pending = 0
             while next < limit || pending > 0 {
@@ -729,6 +800,7 @@ public actor SFTPClient {
                 while pending < (size == nil ? 1 : windowSize), next < limit {
                     let start = next
                     let length = Int(min(UInt64(Self.chunkSize), limit - start))
+                    try await control?.permit(bytes: length)
                     group.addTask {
                         (start, try await self.readBlock(handle, offset: start, length: length, connection: connection))
                     }
@@ -740,6 +812,7 @@ public actor SFTPClient {
                 try checkTransfer(connection)
                 try output.seek(toOffset: start)
                 try output.write(contentsOf: chunk)
+                control?.acknowledge(start: start, count: chunk.count)
                 done += UInt64(chunk.count)
                 progress?(Int64(clamping: done), Int64(clamping: size ?? done))
                 if size == nil, chunk.count < Self.chunkSize { break }
@@ -757,27 +830,30 @@ public actor SFTPClient {
     }
 
     private func writeChunks(_ input: FileHandle, handle: Data, size: UInt64, connection: UUID,
-                             progress: (@Sendable (Int64, Int64) -> Void)?) async throws {
-        var done: UInt64 = 0
-        var next: UInt64 = 0
-        try await withThrowingTaskGroup(of: Int.self) { group in
+                             startAt: UInt64, control: TransferControl?, progress: (@Sendable (Int64, Int64) -> Void)?) async throws {
+        var done = startAt
+        var next = startAt
+        if startAt > 0 { progress?(Int64(startAt), Int64(clamping: size)) }
+        try await withThrowingTaskGroup(of: (UInt64, Int).self) { group in
             var pending = 0
             while next < size || pending > 0 {
                 try checkTransfer(connection)
                 while pending < windowSize, next < size {
                     let start = next
                     let length = Int(min(UInt64(Self.chunkSize), size - start))
+                    try await control?.permit(bytes: length)
                     guard let chunk = try input.read(upToCount: length), !chunk.isEmpty else {
                         throw SFTPError.protocolError("上传期间本地文件变短，已取消替换")
                     }
                     group.addTask {
                         try await self.writeBlock(chunk, handle: handle, offset: start, connection: connection)
-                        return chunk.count
+                        return (start, chunk.count)
                     }
                     pending += 1
                     next += UInt64(chunk.count)
                 }
-                guard let count = try await group.next() else { break }
+                guard let (start, count) = try await group.next() else { break }
+                control?.acknowledge(start: start, count: count)
                 pending -= 1
                 done += UInt64(count)
                 progress?(Int64(clamping: done), Int64(clamping: size))
@@ -789,6 +865,7 @@ public actor SFTPClient {
     public func uploadItem(
         localURL: URL,
         intoRemoteDirectory remoteDir: String,
+        targetName: String? = nil, control: TransferControl? = nil,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let fm = FileManager.default
@@ -797,12 +874,13 @@ public actor SFTPClient {
             throw SFTPError.status(code: .noSuchFile, message: localURL.lastPathComponent)
         }
 
-        let targetRemote = Self.joinRemotePath(remoteDir, localURL.lastPathComponent)
+        let targetRemote = Self.joinRemotePath(remoteDir, targetName ?? localURL.lastPathComponent)
         if !isDir.boolValue {
-            try await uploadFile(localURL: localURL, remotePath: targetRemote, progress: progress)
+            try await uploadFile(localURL: localURL, remotePath: targetRemote, control: control, progress: progress)
             return
         }
 
+        control?.markDirectory()
         // Calculate total byte size for recursive directory progress
         let files = collectLocalFiles(under: localURL)
         let totalSize = files.reduce(Int64(0)) { $0 + $1.size }
@@ -823,7 +901,7 @@ public actor SFTPClient {
                 try? await mkdir(remoteItemPath)
             } else {
                 let before = uploadedSoFar
-                try await uploadFile(localURL: item.url, remotePath: remoteItemPath) { fileSent, _ in
+                try await uploadFile(localURL: item.url, remotePath: remoteItemPath, control: control) { fileSent, _ in
                     progress?(before + fileSent, max(totalSize, before + fileSent))
                 }
                 uploadedSoFar += item.size
@@ -835,15 +913,16 @@ public actor SFTPClient {
     /// Recursively downloads a remote file or directory into `localDestinationURL` (the full destination path).
     public func downloadItem(
         remotePath: String,
-        toLocalURL localDestinationURL: URL,
+        toLocalURL localDestinationURL: URL, control: TransferControl? = nil,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let attrs = try await stat(remotePath)
         if !attrs.isDirectory {
-            try await downloadFile(remotePath: remotePath, localURL: localDestinationURL, progress: progress)
+            try await downloadFile(remotePath: remotePath, localURL: localDestinationURL, control: control, progress: progress)
             return
         }
 
+        control?.markDirectory()
         // Walk remote tree to compute total bytes
         var remoteFiles: [(remote: String, relative: String, size: Int64, isDir: Bool)] = []
         try await walkRemoteDirectory(baseRemote: remotePath, prefix: "", into: &remoteFiles)
@@ -862,7 +941,7 @@ public actor SFTPClient {
                 try fm.createDirectory(at: dest, withIntermediateDirectories: true)
             } else {
                 let before = downloadedSoFar
-                try await downloadFile(remotePath: entry.remote, localURL: dest) { fileDone, _ in
+                try await downloadFile(remotePath: entry.remote, localURL: dest, control: control) { fileDone, _ in
                     progress?(before + fileDone, max(totalBytes, before + fileDone))
                 }
                 downloadedSoFar += entry.size

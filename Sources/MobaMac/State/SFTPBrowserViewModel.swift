@@ -376,120 +376,114 @@ public final class SFTPBrowserViewModel: ObservableObject {
     // MARK: - Uploads & Downloads
 
     public func uploadLocalURLs(_ urls: [URL], into targetRemoteDir: String? = nil) {
-        guard case .connected = connectionState, !urls.isEmpty else { return }
-        let destDir = targetRemoteDir ?? currentPath
-        guard let appState else { return }
-
+        let dir = targetRemoteDir ?? currentPath
         for url in urls {
-            let fileName = url.lastPathComponent
-            let remoteDest = SFTPClient.joinRemotePath(destDir, fileName)
-
-            let transfer = SFTPTransferItem(
-                sessionId: session.id,
-                direction: .upload,
-                fileName: fileName,
-                localPath: url.path,
-                remotePath: remoteDest,
-                bytesTransferred: 0,
-                totalBytes: 0,
-                status: .running
-            )
-            let transferId = transfer.id
-            let startTime = Date()
-            let gate = ProgressGate()
-
-            let task = Task { [weak self, weak appState] in
-                guard let self, let appState else { return }
-                do {
-                    try await self.client.uploadItem(localURL: url, intoRemoteDirectory: destDir) { [weak appState] sent, total in
-                        guard gate.allows(sent, total) else { return }
-                        let elapsed = max(0.1, Date().timeIntervalSince(startTime))
-                        let speed = Double(sent) / elapsed
-                        Task { @MainActor in
-                            appState?.updateTransfer(
-                                id: transferId,
-                                bytesTransferred: sent,
-                                totalBytes: total,
-                                speed: speed
-                            )
-                        }
-                    }
-                    appState.finishTransfer(id: transferId, status: .completed)
-                    appState.showToast("已上传 \(fileName)", style: .success)
-                    if destDir == self.currentPath {
-                        self.refresh()
-                    }
-                } catch is CancellationError {
-                    appState.finishTransfer(id: transferId, status: .cancelled)
-                } catch {
-                    if let sftpErr = error as? SFTPError, sftpErr == .cancelled {
-                        appState.finishTransfer(id: transferId, status: .cancelled)
-                    } else {
-                        appState.finishTransfer(id: transferId, status: .failed(error.localizedDescription))
-                        appState.showToast("上传 \(fileName) 失败：\(error.localizedDescription)", style: .error)
-                    }
-                }
-            }
-
-            appState.registerTransfer(transfer, task: task)
+            enqueue(SFTPTransferItem(sessionId: session.id, direction: .upload, fileName: url.lastPathComponent,
+                                     localPath: url.path, remotePath: SFTPClient.joinRemotePath(dir, url.lastPathComponent)))
         }
     }
 
     public func downloadEntries(_ entries: [SFTPDirectoryEntry], to destinationDirectory: URL) {
-        guard case .connected = connectionState, !entries.isEmpty else { return }
-        guard let appState else { return }
-
         for entry in entries {
-            let localDest = destinationDirectory.appendingPathComponent(entry.name)
-            let transfer = SFTPTransferItem(
-                sessionId: session.id,
-                direction: .download,
-                fileName: entry.name,
-                localPath: localDest.path,
-                remotePath: entry.fullPath,
-                bytesTransferred: 0,
-                totalBytes: Int64(entry.size),
-                status: .running
-            )
-            let transferId = transfer.id
-            let startTime = Date()
-            let gate = ProgressGate()
+            enqueue(SFTPTransferItem(sessionId: session.id, direction: .download, fileName: entry.name,
+                                     localPath: destinationDirectory.appendingPathComponent(entry.name).path,
+                                     remotePath: entry.fullPath, totalBytes: Int64(clamping: entry.size)))
+        }
+    }
 
-            let task = Task { [weak self, weak appState] in
-                guard let self, let appState else { return }
-                do {
-                    try await self.client.downloadItem(
-                        remotePath: entry.fullPath,
-                        toLocalURL: localDest
-                    ) { [weak appState] received, total in
-                        guard gate.allows(received, total) else { return }
-                        let elapsed = max(0.1, Date().timeIntervalSince(startTime))
-                        let speed = Double(received) / elapsed
-                        Task { @MainActor in
-                            appState?.updateTransfer(
-                                id: transferId,
-                                bytesTransferred: received,
-                                totalBytes: max(total, Int64(entry.size)),
-                                speed: speed
-                            )
-                        }
-                    }
-                    appState.finishTransfer(id: transferId, status: .completed)
-                    appState.showToast("已下载 \(entry.name)", style: .success)
-                } catch is CancellationError {
-                    appState.finishTransfer(id: transferId, status: .cancelled)
-                } catch {
-                    if let sftpErr = error as? SFTPError, sftpErr == .cancelled {
-                        appState.finishTransfer(id: transferId, status: .cancelled)
-                    } else {
-                        appState.finishTransfer(id: transferId, status: .failed(error.localizedDescription))
-                        appState.showToast("下载 \(entry.name) 失败：\(error.localizedDescription)", style: .error)
+    private func exists(_ item: SFTPTransferItem) async throws -> Bool {
+        if item.direction == .download { return FileManager.default.fileExists(atPath: item.localPath) }
+        do { _ = try await client.stat(item.remotePath, followSymlinks: false); return true }
+        catch SFTPError.status(.noSuchFile, _) { return false }
+    }
+
+    private func resolveConflict(_ item: SFTPTransferItem) async throws -> SFTPTransferItem? {
+        guard try await exists(item) else { return item }
+        let alert = NSAlert()
+        alert.messageText = "已有同名项目“\(item.fileName)”"
+        let destination = item.direction == .upload ? item.remotePath : item.localPath
+        alert.informativeText = "\(session.name) · \(destination)\n选择替换会覆盖同名文件。文件夹将合并，里面的同名文件也会被替换。"
+        alert.addButton(withTitle: "保留两份")
+        alert.addButton(withTitle: "跳过").keyEquivalent = "\u{1B}"
+        alert.addButton(withTitle: "替换").hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let name = item.fileName as NSString
+            let suffix = name.pathExtension.isEmpty ? "" : "." + name.pathExtension
+            for n in 2...999 {
+                let alternate = "\(name.deletingPathExtension) (\(n))\(suffix)"
+                let upload = item.direction == .upload
+                let next = SFTPTransferItem(id: item.id, sessionId: item.sessionId, direction: item.direction,
+                    fileName: alternate,
+                    localPath: upload ? item.localPath : URL(fileURLWithPath: item.localPath).deletingLastPathComponent().appendingPathComponent(alternate).path,
+                    remotePath: upload ? SFTPClient.joinRemotePath((item.remotePath as NSString).deletingLastPathComponent, alternate) : item.remotePath,
+                    totalBytes: item.totalBytes)
+                if try await !exists(next) { return next }
+            }
+            throw SFTPError.protocolError("无法分配可用文件名")
+        case .alertThirdButtonReturn: return item
+        default: return nil
+        }
+    }
+
+    func enqueue(_ item: SFTPTransferItem, retry: TransferControl? = nil) {
+        guard connectionState == .connected, let appState else { return }
+        let control = retry ?? TransferControl(hostKey: session.historyHostKey, limitKiB: appState.settings.transferLimitKiB)
+        let task = Task { [weak self, weak appState] in
+            guard let appState else { return }
+            guard let self else {
+                appState.finishTransfer(id: item.id, status: .cancelled)
+                return
+            }
+            do {
+                try Task.checkCancellation()
+                let resolved: SFTPTransferItem?
+                if control.resumeOffset > 0 { resolved = item }
+                else { resolved = try await resolveConflict(item) }
+                guard var transfer = resolved else { throw CancellationError() }
+                try Task.checkCancellation()
+                let offset = Int64(clamping: control.resumeOffset)
+                transfer.bytesTransferred = offset
+                transfer.status = .running
+                transfer.isPaused = control.isPaused
+                guard let index = appState.transfers.firstIndex(where: { $0.id == item.id }) else { return }
+                appState.transfers[index] = transfer
+                let gate = ProgressGate()
+                let startTime = Date()
+                let progress: @Sendable (Int64, Int64) -> Void = { [weak appState] done, total in
+                    guard gate.allows(done, total) else { return }
+                    let speed = Double(max(0, done - offset)) / max(0.1, Date().timeIntervalSince(startTime))
+                    Task { @MainActor in
+                        appState?.updateTransfer(id: item.id, bytesTransferred: done, totalBytes: total, speed: speed)
                     }
                 }
+                let local = URL(fileURLWithPath: transfer.localPath)
+                if transfer.direction == .upload {
+                    let dir = (transfer.remotePath as NSString).deletingLastPathComponent
+                    try await client.uploadItem(localURL: local, intoRemoteDirectory: dir,
+                                                targetName: transfer.fileName, control: control, progress: progress)
+                    if dir == currentPath { refresh() }
+                } else {
+                    try await client.downloadItem(remotePath: transfer.remotePath, toLocalURL: local,
+                                                  control: control, progress: progress)
+                }
+                appState.finishTransfer(id: item.id, status: .completed)
+                appState.showToast("传输完成 \(transfer.fileName)", style: .success)
+            } catch {
+                if error is CancellationError || error as? SFTPError == .cancelled {
+                    appState.finishTransfer(id: item.id, status: .cancelled)
+                } else {
+                    if connectionState == .connected, await !client.isConnected {
+                        connectionState = .error("SFTP 已断开，刷新连接后可重试")
+                    }
+                    appState.finishTransfer(id: item.id, status: .failed(error.localizedDescription))
+                    appState.showToast("传输失败 \(item.fileName) · \(error.localizedDescription)", style: .error)
+                }
             }
-
-            appState.registerTransfer(transfer, task: task)
         }
+        var queued = item
+        queued.status = .queued
+        appState.registerTransfer(queued, task: task, control: control)
     }
 
     // MARK: - Remote File Editing (Built-in & External Editor with Auto-Upload)

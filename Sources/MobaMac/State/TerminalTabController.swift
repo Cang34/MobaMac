@@ -35,6 +35,16 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     @Published public var title: String
     @Published public var status: TerminalConnectionStatus = .connecting {
         didSet {
+            if status != oldValue, appState?.settings.operationLogs == true {
+                let label: String
+                switch status {
+                case .connected: label = "已连接"
+                case .connecting: label = "正在连接"
+                case .disconnected: label = "已断开"
+                case .error: label = "连接失败"
+                }
+                appState?.operationLog.record(host: session.historyHostKey, event: label)
+            }
             // A confirmation belongs to one live connection only.
             if status != oldValue, status != .connected {
                 invalidateInput()
@@ -57,7 +67,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         let revision: Int
         let line: String?
     }
-    private enum Route { case keyboard, direct, broadcast }
+    private enum Route { case keyboard, direct, broadcast, paste }
     private struct Submission {
         let targets: [TargetState]
         let route: Route
@@ -134,8 +144,8 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     private var hasClosed = false
     private var pendingCommandOutputBuffer: String = ""
 
-    public init(session: SessionConfig, appState: AppState) {
-        self.id = UUID()
+    public init(session: SessionConfig, appState: AppState, id: UUID = UUID()) {
+        self.id = id
         self.session = session
         self.title = session.name
         self.appState = appState
@@ -156,6 +166,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         self.terminalView.onAskAIExplainSelection = { [weak self] selectedText in
             self?.appState?.analyzeErrorWithAI(logExcerpt: selectedText, lastCommand: self?.lastExecutedCommand)
         }
+        self.terminalView.onReviewPaste = { [weak self] text in self?.reviewPaste(text) }
         self.terminalView.onMouseDownFocus = { [weak self] in
             guard let self else { return }
             self.workspaceTab?.focusPane(self.id)
@@ -313,6 +324,50 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         _ = submitText(text, targets: [self], broadcast: false)
     }
 
+    func handleHistoryShortcut(_ event: NSEvent) -> Bool {
+        guard let window = terminalView.window, window === event.window, window.isKeyWindow,
+              window.firstResponder === terminalView, window.attachedSheet == nil,
+              !terminalView.hasMarkedText(), !inputLocked, status == .connected,
+              appState?.settings.historyShortcut == true, appState?.activeTab === self,
+              !terminalView.getTerminal().isCurrentBufferAlternate, !isSensitivePrompt else { return false }
+        if !event.isARepeat { appState?.historyPane = self }
+        return true
+    }
+
+    func reviewPaste(_ raw: String) {
+        guard let appState, !inputLocked, acceptsInput, !isSensitivePrompt else { return }
+        let text = PasteReview.normalized(raw)
+        guard text.utf8.count <= 1024 * 1024,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }) else {
+            appState.showToast("粘贴内容超过 1 MiB 或包含控制字符，请检查后重试", style: .warning)
+            return
+        }
+        let targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
+        let snapshots = targets.map(\.targetState)
+        let revision = workspaceTab?.routingRevision
+        let names = targets.map { "\($0.session.name) · \($0.session.environmentTag.displayName) · \($0.session.subtitle)" }
+        appState.pasteReview = PasteReview(text: text, destinations: names) { [weak self] in
+            guard let self, let app = self.appState else { return }
+            let current = self.workspaceTab?.keyboardTargets(from: self) ?? [self]
+            guard app.activeTab === self, self.workspaceTab?.routingRevision == revision,
+                  current.map(\.targetState) == snapshots, current.allSatisfy({ !$0.isSensitivePrompt && !$0.inputLocked }) else {
+                app.showToast("粘贴目标或命令行发生变化，请重新粘贴", style: .warning)
+                return
+            }
+            if self.intercept(text, command: text, route: .paste, targets: current) { return }
+            for pane in current { pane.sendReviewedPaste(text) }
+        }
+    }
+
+    private func sendReviewedPaste(_ text: String) {
+        if terminalView.getTerminal().bracketedPasteMode {
+            let bytes = Array(("\u{1b}[200~" + text + "\u{1b}[201~").utf8)
+            writeBytesToTransport(bytes[...])
+        } else {
+            writeText(text.replacingOccurrences(of: "\n", with: "\r"))
+        }
+    }
+
     private var targetState: TargetState {
         let context = terminalView.liveCommandLineContext()
         return TargetState(id: id, connection: connectionID, revision: inputRevision,
@@ -374,10 +429,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         writeBytesToTransport(bytes[...])
         if text.hasSuffix("\r") || text.hasSuffix("\n") {
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty {
-                lastExecutedCommand = cleaned
-                appState?.commandHistoryStore.record(command: cleaned, hostKey: session.historyHostKey)
-            }
+            if !cleaned.isEmpty { rememberExecution(cleaned) }
             resetIntelligenceLine()
             activeErrorCapsule = nil
         } else {
@@ -389,6 +441,9 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     /// Receives broadcasted bytes from another pane during MultiExec mode.
     public func receiveBroadcastBytes(_ bytes: ArraySlice<UInt8>) {
         guard !inputLocked else { return }
+        if bytes.count == 1, bytes.first == 13 || bytes.first == 10, let command = liveCommand {
+            rememberExecution(command)
+        }
         writeBytesToTransport(bytes)
     }
 
@@ -462,7 +517,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         guard let assessment = pendingHighRisk, let pending = submission else { return }
         let targets: [TerminalTabController]
         switch pending.route {
-        case .keyboard: targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
+        case .keyboard, .paste: targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
         case .direct: targets = [self]
         case .broadcast: targets = workspaceTab?.broadcastTargets ?? []
         }
@@ -484,13 +539,21 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
                 target.writeBytesToTransport(bytes[...])
             }
         } else if execute {
-            for target in targets { target.writeText(pending.payload) }
+            for target in targets {
+                if pending.route == .paste { target.sendReviewedPaste(pending.payload) }
+                else { target.writeText(pending.payload) }
+            }
         }
         workspaceTab?.focusPane(id)
     }
 
     private func rememberExecution(_ command: String) {
-        guard !command.isEmpty, intelligenceEnabledForPane, appState?.settings.commandIntelligenceEnabled == true else { return }
+        guard !command.isEmpty, !isSensitivePrompt else { return }
+        if appState?.settings.operationLogs == true {
+            appState?.operationLog.record(host: session.historyHostKey, command: command)
+        }
+        guard intelligenceEnabledForPane, appState?.settings.commandIntelligenceEnabled == true,
+              OperationLog.safeCommand(command) != nil else { return }
         lastExecutedCommand = command
         appState?.commandHistoryStore.record(command: command, hostKey: session.historyHostKey)
         pendingCommandOutputBuffer = ""

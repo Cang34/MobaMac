@@ -16,7 +16,9 @@ final class MobaMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        appState?.saveWorkspace()
         appState?.shutdownAllSessions()
+        appState?.operationLog.flush()
     }
 }
 
@@ -31,11 +33,16 @@ struct MobaMacApp: App {
                 .frame(minWidth: 960, minHeight: 620)
                 .onAppear {
                     appDelegate.appState = appState
+                    appState.startup()
                 }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1320, height: 820)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { appState.checkUpdates() }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("新建本地终端标签") {
                     appState.openNewLocalShell()
@@ -101,6 +108,9 @@ struct MobaMacApp: App {
                 .disabled(appState.activeWorkspaceTab == nil)
 
                 Divider()
+
+                Button("搜索命令历史…") { appState.historyPane = appState.activeTab }
+                    .disabled(appState.activeTab?.status != .connected)
 
                 Button("在终端中查找...") {
                     appState.activeTab?.openFindBar()

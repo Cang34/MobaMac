@@ -313,6 +313,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var aiEnabled: Bool
     public var aiBaseURL: String
     public var aiModel: String
+    public var restoreWorkspace: Bool = true
+    public var checkForUpdates: Bool = true
+    public var operationLogs: Bool = false
+    public var historyShortcut: Bool = true
+    public var transferLimitKiB: Int = 0
 
     public static let aiKeychainIdentifier = UUID(uuidString: "99999999-9999-4999-8999-999999999999")!
 
@@ -378,6 +383,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case syntaxHighlightEnabled, remoteMonitorEnabled, rightDrawerTab, passwordUnlockDuration
         case commandIntelligenceEnabled, highRiskGuardForProductionOnly
         case aiEnabled, aiBaseURL, aiModel
+        case restoreWorkspace, checkForUpdates, operationLogs, historyShortcut, transferLimitKiB
     }
 
     public init(from decoder: Decoder) throws {
@@ -408,6 +414,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.aiEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiEnabled) ?? d.aiEnabled
         self.aiBaseURL = try c.decodeIfPresent(String.self, forKey: .aiBaseURL) ?? d.aiBaseURL
         self.aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? d.aiModel
+        self.restoreWorkspace = try c.decodeIfPresent(Bool.self, forKey: .restoreWorkspace) ?? d.restoreWorkspace
+        self.checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? d.checkForUpdates
+        self.operationLogs = try c.decodeIfPresent(Bool.self, forKey: .operationLogs) ?? d.operationLogs
+        self.historyShortcut = try c.decodeIfPresent(Bool.self, forKey: .historyShortcut) ?? d.historyShortcut
+        self.transferLimitKiB = try c.decodeIfPresent(Int.self, forKey: .transferLimitKiB) ?? d.transferLimitKiB
     }
 
     public func effectiveTheme(isSystemDark: Bool) -> TerminalThemeID {
