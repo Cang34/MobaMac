@@ -15,7 +15,7 @@ struct SplitWorkspaceView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "bolt.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("MultiExec 同步输入已开启（已勾选 \(workspaceTab.multiExecTargetIds.count)/\(workspaceTab.panes.count) 个窗格）")
+                    Text("MultiExec 同步输入已开启（参与 \(workspaceTab.broadcastTargets.count)/\(workspaceTab.panes.count) 个窗格）")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.orange)
                     Spacer()
@@ -494,6 +494,12 @@ private struct HighRiskConfirmationBar: View {
                 VStack(alignment: .leading, spacing: 3) { warning }
             }
             .font(.system(size: 12))
+            if !controller.pendingTargetSummary.isEmpty {
+                Text(controller.pendingTargetSummary)
+                    .font(.caption.bold())
+                    .lineLimit(2)
+                    .help(controller.pendingTargetSummary)
+            }
             Text(verbatim: risk.command)
                 .font(.system(size: 13, weight: .medium, design: .monospaced))
                 .lineLimit(2)

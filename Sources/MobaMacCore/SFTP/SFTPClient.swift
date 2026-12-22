@@ -12,6 +12,8 @@ public actor SFTPClient {
     private let ioQueue = DispatchQueue(label: "com.mobamac.sftp.io")
     private let writeQueue = DispatchQueue(label: "com.mobamac.sftp.write")
 
+    private var supportsAtomicReplace = false
+    private var connectionID = UUID()
     private var nextRequestId: UInt32 = 1
     private var versionContinuation: CheckedContinuation<UInt32, Error>?
     private var pendingRequests: [UInt32: CheckedContinuation<SFTPResponse, Error>] = [:]
@@ -154,6 +156,8 @@ public actor SFTPClient {
     }
 
     public func disconnect() {
+        connectionID = UUID()
+        supportsAtomicReplace = false
         isConnected = false
         stdoutReadSource?.cancel()
         stdoutReadSource = nil
@@ -241,7 +245,8 @@ public actor SFTPClient {
     }
 
     private func dispatchResponse(_ response: SFTPResponse) {
-        if case .version(let v) = response {
+        if case .version(let v, let posixRename) = response {
+            supportsAtomicReplace = posixRename
             if let cont = versionContinuation {
                 versionContinuation = nil
                 cont.resume(returning: v)
@@ -518,120 +523,174 @@ public actor SFTPClient {
         }
     }
 
-    public func writeData(_ data: Data, to remotePath: String) async throws {
-        let handle = try await openFile(path: remotePath, flags: [.write, .creat, .trunc])
-        defer {
-            Task { _ = try? await self.closeHandle(handle) }
-        }
-
-        let chunkSize = 32768
-        var offset = 0
-        while offset < data.count {
-            try Task.checkCancellation()
-            let end = min(offset + chunkSize, data.count)
-            let chunk = Data(data[offset..<end])
-            let resp = try await sendRequest {
-                SFTPPacketBuilder.makeWrite(requestId: $0, handle: handle, offset: UInt64(offset), data: chunk)
-            }
-            try expectOK(resp)
-            offset = end
-        }
+    private func metadata(at path: String) async throws -> SFTPFileAttributes? {
+        do {
+            var attrs = try await stat(path, followSymlinks: false)
+            attrs.atime = nil
+            return attrs
+        } catch SFTPError.status(.noSuchFile, _) { return nil }
     }
 
-    /// Downloads a single remote file to a local URL with exact byte progress & cancellation support.
-    public func downloadFile(
-        remotePath: String,
-        localURL: URL,
-        progress: (@Sendable (Int64, Int64) -> Void)? = nil
-    ) async throws {
-        let attrs = try? await stat(remotePath)
-        let totalBytes = Int64(attrs?.size ?? 0)
-        progress?(0, totalBytes)
+    private func checkTransfer(_ connection: UUID) throws {
+        guard !Task.isCancelled else { throw SFTPError.cancelled }
+        guard connection == connectionID, isConnected else { throw SFTPError.notConnected }
+    }
 
-        let handle = try await openFile(path: remotePath, flags: [.read])
-        defer {
-            Task { _ = try? await self.closeHandle(handle) }
+    // Only the final rename touches the destination. Never emulate overwrite by unlinking it.
+    private func stagedWrite(to path: String, size: UInt64, body: (Data) async throws -> Void) async throws {
+        let connection = connectionID
+        try checkTransfer(connection)
+        let original = try await metadata(at: path)
+        if let original {
+            guard original.isRegularFile, supportsAtomicReplace else {
+                throw SFTPError.protocolError("无法安全替换远端目标，请另存为新文件。原件已保留")
+            }
         }
-
-        let fm = FileManager.default
-        let parentDir = localURL.deletingLastPathComponent()
-        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        fm.createFile(atPath: localURL.path, contents: nil)
-        let localHandle = try FileHandle(forWritingTo: localURL)
-        defer { try? localHandle.close() }
-
-        var offset: UInt64 = 0
-        let chunkSize: UInt32 = 65536
-        var transferred: Int64 = 0
-
-        while true {
-            if Task.isCancelled {
-                try? localHandle.close()
-                try? fm.removeItem(at: localURL)
-                throw SFTPError.cancelled
+        let parent = (path as NSString).deletingLastPathComponent
+        let temp = Self.joinRemotePath(parent.isEmpty ? "." : parent, ".mobamac-\(UUID()).part")
+        try checkTransfer(connection)
+        let handle = try await openFile(path: temp, flags: [.write, .creat, .excl],
+                                        attributes: .init(permissions: 0o600))
+        var needsClose = true
+        do {
+            try checkTransfer(connection)
+            try await body(handle)
+            try checkTransfer(connection)
+            needsClose = false
+            try await closeHandle(handle)
+            let staged = try await stat(temp, followSymlinks: false)
+            guard staged.isRegularFile, staged.size == size else {
+                throw SFTPError.protocolError("上传大小不一致，已保留原件")
             }
-
-            let resp = try await sendRequest {
-                SFTPPacketBuilder.makeRead(requestId: $0, handle: handle, offset: offset, length: chunkSize)
-            }
-            switch resp {
-            case .data(_, let payload):
-                if payload.isEmpty {
-                    progress?(transferred, max(totalBytes, transferred))
-                    return
+            if let original {
+                if original.uid != staged.uid || original.gid != staged.gid {
+                    try expectOK(await sendRequest {
+                        SFTPPacketBuilder.makeSetStat(requestId: $0, path: temp,
+                            attributes: .init(uid: original.uid, gid: original.gid))
+                    })
                 }
-                try localHandle.write(contentsOf: payload)
-                offset += UInt64(payload.count)
-                transferred += Int64(payload.count)
-                progress?(transferred, max(totalBytes, transferred))
-            case .status(_, .eof, _):
-                progress?(transferred, max(totalBytes, transferred))
-                return
-            case .status(_, let code, let msg):
-                throw SFTPError.status(code: code, message: msg)
-            default:
-                throw SFTPError.protocolError("Unexpected response to READ")
+                if original.permissions != nil { try await chmod(temp, permissions: original.permissionBits) }
+                guard try await metadata(at: path) == original else {
+                    throw SFTPError.protocolError("传输期间目标文件有变化，请刷新后重试")
+                }
+            }
+            try checkTransfer(connection)
+            let response = try await sendRequest {
+                SFTPPacketBuilder.makeRename(requestId: $0, oldPath: temp, newPath: path, replace: original != nil)
+            }
+            try expectOK(response)
+        } catch {
+            if connection == connectionID {
+                if needsClose { try? await closeHandle(handle) }
+                try? await removeFile(temp)
+            }
+            throw error
+        }
+    }
+
+    public func writeData(_ data: Data, to remotePath: String) async throws {
+        let connection = connectionID
+        try await stagedWrite(to: remotePath, size: UInt64(data.count)) { handle in
+            for offset in stride(from: 0, to: data.count, by: 32768) {
+                try checkTransfer(connection)
+                let chunk = Data(data.dropFirst(offset).prefix(32768))
+                let resp = try await sendRequest {
+                    SFTPPacketBuilder.makeWrite(requestId: $0, handle: handle, offset: UInt64(offset), data: chunk)
+                }
+                try expectOK(resp)
             }
         }
     }
 
-    /// Uploads a single local file to a remote path with exact byte progress & cancellation support.
-    public func uploadFile(
-        localURL: URL,
-        remotePath: String,
+    public func downloadFile(
+        remotePath: String, localURL: URL,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
-        let fileValues = try localURL.resourceValues(forKeys: [.fileSizeKey])
-        let totalBytes = Int64(fileValues.fileSize ?? 0)
-        progress?(0, totalBytes)
-
-        let localHandle = try FileHandle(forReadingFrom: localURL)
-        defer { try? localHandle.close() }
-
-        let remoteHandle = try await openFile(path: remotePath, flags: [.write, .creat, .trunc])
-        defer {
-            Task { _ = try? await self.closeHandle(remoteHandle) }
+        let connection = connectionID
+        let attrs = try await stat(remotePath)
+        let total = Int64(clamping: attrs.size ?? 0)
+        progress?(0, total)
+        try checkTransfer(connection)
+        let fm = FileManager.default
+        let parent = localURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let original = try? fm.attributesOfItem(atPath: localURL.path)
+        if let original, original[.type] as? FileAttributeType != .typeRegular {
+            throw SFTPError.protocolError("只允许覆盖普通文件")
         }
-
-        var offset: UInt64 = 0
-        let chunkSize = 65536
-
-        while true {
-            if Task.isCancelled {
-                throw SFTPError.cancelled
+        let temp = parent.appendingPathComponent(".mobamac-\(UUID()).part")
+        let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? output.close(); try? fm.removeItem(at: temp) }
+        let handle = try await openFile(path: remotePath, flags: [.read])
+        var needsClose = true
+        do {
+            var offset: UInt64 = 0
+            readLoop: while true {
+                try checkTransfer(connection)
+                let response = try await sendRequest {
+                    SFTPPacketBuilder.makeRead(requestId: $0, handle: handle, offset: offset, length: 65536)
+                }
+                switch response {
+                case .data(_, let payload) where !payload.isEmpty:
+                    try output.write(contentsOf: payload)
+                    offset += UInt64(payload.count)
+                    progress?(Int64(offset), max(total, Int64(offset)))
+                case .data, .status(_, .eof, _): break readLoop
+                case .status(_, let code, let msg): throw SFTPError.status(code: code, message: msg)
+                default: throw SFTPError.protocolError("Unexpected response to READ")
+                }
             }
-            guard let chunk = try localHandle.read(upToCount: chunkSize), !chunk.isEmpty else {
-                break
+            try checkTransfer(connection)
+            needsClose = false
+            try await closeHandle(handle)
+            guard attrs.size == nil || attrs.size == offset else {
+                throw SFTPError.protocolError("下载大小不一致，已保留原件")
             }
-            let currentOffset = offset
-            let resp = try await sendRequest {
-                SFTPPacketBuilder.makeWrite(requestId: $0, handle: remoteHandle, offset: currentOffset, data: chunk)
+            try output.synchronize()
+            try output.close()
+            if let perms = original?[.posixPermissions] {
+                try fm.setAttributes([.posixPermissions: perms], ofItemAtPath: temp.path)
             }
-            try expectOK(resp)
-            offset += UInt64(chunk.count)
-            progress?(Int64(offset), max(totalBytes, Int64(offset)))
+            let latest = try? fm.attributesOfItem(atPath: localURL.path)
+            for key: FileAttributeKey in [.systemFileNumber, .modificationDate, .size, .posixPermissions] {
+                if (latest?[key] as? NSObject) != (original?[key] as? NSObject) {
+                    throw SFTPError.protocolError("本地文件有变化，请刷新后重试")
+                }
+            }
+            try checkTransfer(connection)
+            guard Darwin.rename(temp.path, localURL.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            if needsClose, connection == connectionID { try? await closeHandle(handle) }
+            throw error
         }
-        progress?(Int64(offset), max(totalBytes, Int64(offset)))
+    }
+
+    public func uploadFile(
+        localURL: URL, remotePath: String,
+        progress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws {
+        let connection = connectionID
+        let input = try FileHandle(forReadingFrom: localURL)
+        defer { try? input.close() }
+        let size = try input.seekToEnd()
+        try input.seek(toOffset: 0)
+        progress?(0, Int64(clamping: size))
+        try await stagedWrite(to: remotePath, size: size) { handle in
+            var offset: UInt64 = 0
+            while let chunk = try input.read(upToCount: 65536), !chunk.isEmpty {
+                try checkTransfer(connection)
+                let response = try await sendRequest {
+                    SFTPPacketBuilder.makeWrite(requestId: $0, handle: handle, offset: offset, data: chunk)
+                }
+                try expectOK(response)
+                offset += UInt64(chunk.count)
+                progress?(Int64(offset), Int64(clamping: size))
+            }
+        }
     }
 
     /// Recursively uploads a local file or directory into `remoteDirectoryPath`.
@@ -722,9 +781,9 @@ public actor SFTPClient {
 
     // MARK: - Helpers
 
-    private func openFile(path: String, flags: SFTPOpenFlags) async throws -> Data {
+    private func openFile(path: String, flags: SFTPOpenFlags, attributes: SFTPFileAttributes = .init()) async throws -> Data {
         let resp = try await sendRequest {
-            SFTPPacketBuilder.makeOpen(requestId: $0, path: path, flags: flags)
+            SFTPPacketBuilder.makeOpen(requestId: $0, path: path, flags: flags, attributes: attributes)
         }
         switch resp {
         case .handle(_, let handle):

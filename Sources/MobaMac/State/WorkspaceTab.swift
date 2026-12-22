@@ -8,12 +8,42 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
     public let id: UUID
     @Published public var layout: SplitNode
     @Published public var panes: [UUID: TerminalTabController]
-    @Published public var focusedPaneId: UUID
-    @Published public var zoomedPaneId: UUID? = nil
+    @Published public var focusedPaneId: UUID {
+        didSet { if focusedPaneId != oldValue { appState?.stopMacroReplay() } }
+    }
+    @Published public var zoomedPaneId: UUID? = nil {
+        didSet { if zoomedPaneId != oldValue { routingChanged() } }
+    }
 
     // MultiExec Broadcast State
-    @Published public var isMultiExecEnabled: Bool = false
-    @Published public var multiExecTargetIds: Set<UUID> = []
+    @Published public var isMultiExecEnabled: Bool = false {
+        didSet { if oldValue != isMultiExecEnabled { routingChanged() } }
+    }
+    @Published public var multiExecTargetIds: Set<UUID> = [] {
+        didSet { if oldValue != multiExecTargetIds { routingChanged() } }
+    }
+    private(set) var routingRevision = 0
+
+    private func routingChanged() {
+        routingRevision &+= 1
+        appState?.stopMacroReplay()
+    }
+
+    var canApplyFourPanePreset: Bool { panes.count <= 4 }
+
+    var broadcastTargets: [TerminalTabController] {
+        guard isMultiExecEnabled else { return [] }
+        return orderedPanes.filter {
+            multiExecTargetIds.contains($0.id) && $0.session.protocolType.usesTerminalView &&
+            (zoomedPaneId == nil || zoomedPaneId == $0.id) && $0.acceptsInput
+        }
+    }
+
+    func keyboardTargets(from sender: TerminalTabController) -> [TerminalTabController] {
+        guard isMultiExecEnabled, multiExecTargetIds.contains(sender.id) else { return [sender] }
+        let targets = broadcastTargets
+        return targets.contains(where: { $0 === sender }) ? targets : []
+    }
 
     private weak var appState: AppState?
 
@@ -22,7 +52,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
         self.layout = .pane(rootPane.id)
         self.panes = [rootPane.id: rootPane]
         self.focusedPaneId = rootPane.id
-        self.multiExecTargetIds = [rootPane.id]
+        self.multiExecTargetIds = rootPane.session.environmentTag.isHighRisk ? [] : [rootPane.id]
         self.appState = appState
         rootPane.workspaceTab = self
     }
@@ -102,7 +132,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
     }
 
     public func applyFourPanePreset() {
-        guard let appState, let current = focusedPane else { return }
+        guard canApplyFourPanePreset, let appState, let current = focusedPane else { return }
         let templateSession = current.session.protocolType.usesTerminalView
             ? current.session
             : SessionConfig.makeLocalShell(name: "本地终端")
@@ -179,7 +209,7 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
             // Safeguard: default to checking non-production panes when first turning on
             if multiExecTargetIds.isEmpty {
                 let safe = orderedPanes.filter { !$0.session.environmentTag.isHighRisk }.map(\.id)
-                multiExecTargetIds = Set(safe.isEmpty ? orderedPanes.map(\.id) : safe)
+                multiExecTargetIds = Set(safe)
             }
             isMultiExecEnabled = true
         } else {
@@ -201,27 +231,32 @@ public final class WorkspaceTab: ObservableObject, Identifiable {
     }
 
     public func excludeProductionFromMultiExec() {
-        for pane in orderedPanes where pane.session.environmentTag.isHighRisk {
-            multiExecTargetIds.remove(pane.id)
-        }
+        multiExecTargetIds = Set(orderedPanes.filter {
+            !$0.session.environmentTag.isHighRisk && multiExecTargetIds.contains($0.id)
+        }.map(\.id))
     }
 
     public func broadcastUserInput(_ data: ArraySlice<UInt8>, from sourcePaneId: UUID) {
         guard isMultiExecEnabled, multiExecTargetIds.contains(sourcePaneId) else { return }
-        for targetId in multiExecTargetIds where targetId != sourcePaneId {
-            panes[targetId]?.receiveBroadcastBytes(data)
+        let targets = broadcastTargets
+        guard targets.contains(where: { $0.id == sourcePaneId }) else { return }
+        for pane in targets where pane.id != sourcePaneId {
+            pane.receiveBroadcastBytes(data)
         }
     }
 
-    public func sendCommand(_ command: String, execute: Bool, broadcastToMultiExec: Bool) {
-        let payload = execute ? (command + "\r") : command
-        if broadcastToMultiExec && isMultiExecEnabled && !multiExecTargetIds.isEmpty {
-            for targetId in multiExecTargetIds {
-                panes[targetId]?.sendTextDirect(payload)
-            }
-        } else {
-            focusedPane?.sendTextDirect(payload)
+    @discardableResult
+    public func sendCommand(_ command: String, execute: Bool, broadcastToMultiExec: Bool,
+                            pendingLine: String = "") -> Bool {
+        guard let source = focusedPane else { return false }
+        let broadcast = broadcastToMultiExec && isMultiExecEnabled
+        let targets = broadcast ? broadcastTargets : [source]
+        guard !targets.isEmpty else {
+            appState?.showToast("没有已勾选的可用终端", style: .warning)
+            return false
         }
+        return source.submitText(execute ? command + "\r" : command, targets: targets,
+                                 broadcast: broadcast, pendingLine: pendingLine)
     }
 
     public func applySettings(_ settings: AppSettings, isSystemDark: Bool, highlightRules: [SyntaxHighlightRule]) {

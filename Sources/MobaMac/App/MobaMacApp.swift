@@ -84,7 +84,7 @@ struct MobaMacApp: App {
                 Button("四分屏网格模板") {
                     appState.activeWorkspaceTab?.applyFourPanePreset()
                 }
-                .disabled(appState.activeWorkspaceTab == nil)
+                .disabled(appState.activeWorkspaceTab?.canApplyFourPanePreset != true)
 
                 Button("临时最大化/恢复当前窗格") {
                     appState.activeWorkspaceTab?.toggleZoomFocused()

@@ -4,9 +4,11 @@
 
 ![MobaMac 主工作台全景：SSH 终端 + 自动跟随 SFTP + 行内灰字补全 + 底部零 Agent 实时监控](docs/images/01-workbench-hero.png)
 
+[查看更新记录](CHANGELOG.md)
+
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.6.dmg`，Apple Silicon, macOS 14+）。
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.7.dmg`，Apple Silicon, macOS 14+）。
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -40,12 +42,12 @@ xattr -cr /Applications/MobaMac.app
 - **原生 Swift SFTP v3 二进制客户端**：直接实现 SFTP v3 协议（非脆弱文本解析），支持目录自动跟随（OSC 7 + `cd` + 提示符识别 + `REALPATH` 校验）、面包屑与路径直达、Finder 拖拽上传、多文件/递归目录并发分块传输、进度与速度队列、可视化 `chmod`、内置轻量编辑器以及**双击外部编辑器（VS Code / Cursor / Zed / TextEdit）保存自动回传**。
 
 ### Phase 2 — 运维效率全套工具
-- **递归分屏与 MultiExec 同步输入**：标签页内任意左右/上下拆分、可拖拽分隔条、四分屏网格模板、单窗格临时最大化（`⌘⇧↩`）；MultiExec 广播带醒目琥珀色边框、单窗格勾选开关与「一键排除生产主机」安全护栏。
+- **递归分屏与 MultiExec 同步输入**：标签页内任意左右/上下拆分、可拖拽分隔条、四分屏网格模板、单窗格临时最大化（`⌘⇧↩`）；MultiExec 广播带醒目琥珀色边框、单窗格勾选开关与「一键排除生产主机」安全护栏。超过四个窗格时停用四宫格模板，最大化期间只向可见窗格广播。
 - **远程服务器实时监控**：复用 ControlMaster 零 Agent 采集 `/proc` 与 `df`，底部紧凑指标条（CPU 波形、内存、负载、根分区磁盘、实时网卡上下行速率），点击展开 60 秒趋势图与各挂载点进度条。
 - **终端输出语法高亮**：内置通用运维与网络日志正则规则，支持自定义正则与配色；自动识别 `vim`/`top`/`less` 等 Alternate Screen 全屏程序并静默避让，且不覆盖已有 ANSI 色彩。
 - **右侧可折叠工具抽屉**：
   - **快捷命令（Snippets）**：分组管理、支持 `{{变量}}` 弹窗填参、支持广播至 MultiExec 窗格。
-  - **宏录制回放（Macros）**：实时捕获键盘输入与按键间隔，支持正常速度/快速/广播回放。
+  - **宏录制回放（Macros）**：实时捕获键盘输入与按键间隔，支持正常速度/快速/广播回放。切换目标时会停止回放。识别到常见密码或验证码提示后录制自动暂停，敏感操作前也可手动暂停，保存前请检查预览。
   - **SSH 隧道管理器**：可视化配置 `-L` / `-R` / `-D` 转发，展示链路拓扑、启停开关、断线自动重连与日志面板。
 
 ### Phase 3 — 智能命令助手 + 全协议扩展
@@ -84,6 +86,6 @@ xattr -cr /Applications/MobaMac.app
 # 编译打包独立可双击运行的 dist/MobaMac.app
 ./scripts/build_app.sh
 
-# 同时生成安装包 dist/MobaMac-1.0.6.dmg
+# 同时生成安装包 dist/MobaMac-1.0.7.dmg
 ./scripts/build_app.sh --dmg
 ```

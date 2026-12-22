@@ -485,19 +485,17 @@ public final class SFTPBrowserViewModel: ObservableObject {
             guard let self, let appState else { return }
             do {
                 let data = try await self.client.readFileToData(entry.fullPath, maxBytes: 4 * 1024 * 1024)
-                guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-                    appState.showToast("该文件不是可编辑的文本文件", style: .warning)
-                    return
-                }
+                let source = try RemoteText(data)
                 let doc = BuiltInEditorDocument(
                     tabId: self.tabId,
                     sessionName: self.session.name,
                     remotePath: entry.fullPath,
                     fileName: entry.name,
-                    content: content,
+                    content: source.text,
+                    encodingLabel: source.label,
                     onSave: { [weak self] newText in
                         guard let self else { throw SFTPError.notConnected }
-                        let outData = Data(newText.utf8)
+                        let outData = try source.encode(newText)
                         try await self.client.writeData(outData, to: entry.fullPath)
                         await MainActor.run {
                             self.refresh()

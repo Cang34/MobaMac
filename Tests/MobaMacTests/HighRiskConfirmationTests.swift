@@ -101,3 +101,97 @@ final class HighRiskConfirmationTests {
         #expect(app.productivity.macros.first?.events.map(\.bytes) == [Data([0x03]), Data("y".utf8)])
     }
 }
+
+extension HighRiskConfirmationTests {
+    private func addPane(_ environment: EnvironmentTag = .staging) -> TerminalTabController {
+        var config = SessionConfig.makeLocalShell()
+        config.environmentTag = environment
+        let other = TerminalTabController(session: config, appState: app)
+        other.status = .connected
+        let tab = app.activeWorkspaceTab!
+        tab.layout = tab.layout.splitting(paneId: tab.layout.allPaneIDs.last!, axis: .horizontal, newPaneId: other.id)
+        tab.panes[other.id] = other
+        other.workspaceTab = tab
+        return other
+    }
+
+    @Test("A fifth pane cannot be lost by applying the grid or left in a production broadcast")
+    func safeGrid() {
+        let tab = app.activeWorkspaceTab!
+        for _ in 0..<3 { _ = addPane() }
+        tab.applyFourPanePreset()
+        #expect(tab.layout.paneCount == 4)
+        let fifth = addPane(.production)
+        tab.focusedPaneId = fifth.id
+        tab.toggleMultiExec()
+        tab.selectAllForMultiExec()
+        tab.applyFourPanePreset()
+        #expect(tab.layout.paneCount == 5 && tab.layout.contains(paneId: tab.focusedPaneId))
+        tab.layout = tab.layout.removing(paneId: fifth.id)!
+        #expect(!tab.broadcastTargets.contains { $0.id == fifth.id })
+        tab.excludeProductionFromMultiExec()
+        #expect(!tab.multiExecTargetIds.contains(fifth.id))
+    }
+
+    @Test("Changing recipients or prompt contents invalidates an outstanding approval")
+    func staleApproval() {
+        let tab = app.activeWorkspaceTab!
+        let other = addPane()
+        tab.toggleMultiExec()
+        tab.toggleMultiExecParticipation(paneId: other.id)
+        pane.resolvePendingHighRisk(execute: true)
+        #expect(app.recordedMacroEventsCount == 0)
+        pane.terminalView.send(txt: "\r")
+        #expect(pane.pendingHighRisk != nil)
+        other.terminalView.feed(text: "$ echo different")
+        pane.resolvePendingHighRisk(execute: true)
+        #expect(app.recordedMacroEventsCount == 0)
+        #expect(pane.lastExecutedCommand.isEmpty && other.lastExecutedCommand.isEmpty)
+    }
+
+    @Test("Shortcut and macro submissions evaluate production recipients before sending")
+    func scheduledInput() {
+        pane.resolvePendingHighRisk(execute: false)
+        pane.terminalView.feed(text: "\r\n$ ")
+        let tab = app.activeWorkspaceTab!
+        let other = addPane(.production)
+        app.settings.highRiskGuardForProductionOnly = true
+        tab.toggleMultiExec()
+        tab.selectAllForMultiExec()
+        app.triggerSnippet(CommandSnippet(name: "test", command: command), broadcastToMultiExec: true)
+        #expect(pane.pendingHighRisk != nil)
+        #expect(other.lastExecutedCommand.isEmpty)
+        other.status = .disconnected(0)
+        #expect(pane.pendingHighRisk == nil)
+        other.status = .connected
+        #expect(!tab.sendCommand("\r", execute: false, broadcastToMultiExec: true, pendingLine: command))
+        pane.resolvePendingHighRisk(execute: false)
+        #expect(other.lastExecutedCommand.isEmpty)
+    }
+
+    @Test("Recording pauses before the first character of terminal authentication")
+    func sensitiveRecording() {
+        pane.resolvePendingHighRisk(execute: false)
+        pane.terminalView.feed(text: "\r\nPassword: ")
+        app.startMacroRecording()
+        pane.terminalView.send(txt: "mock-only")
+        #expect(app.isRecordingPaused && app.recordedMacroEventsCount == 0)
+        app.stopMacroRecording(saveAs: "sensitive")
+        #expect(app.productivity.macros.isEmpty)
+    }
+
+    @Test("Changing focused pane cancels macro playback")
+    func replayFocus() async throws {
+        pane.resolvePendingHighRisk(execute: false)
+        app.stopMacroRecording(saveAs: nil)
+        let other = addPane()
+        app.replayMacro(RecordedMacro(name: "sample", events: [
+            .init(bytes: Data("echo test\r".utf8), delayMilliseconds: 50)
+        ]))
+        await Task.yield()
+        app.activeWorkspaceTab?.focusedPaneId = other.id
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!app.isReplayingMacro)
+        #expect(other.lastExecutedCommand.isEmpty)
+    }
+}

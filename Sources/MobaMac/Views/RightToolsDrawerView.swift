@@ -228,15 +228,22 @@ private struct MacrosDrawerTabView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                if appState.isRecordingMacro {
+                if appState.isReplayingMacro {
+                    Button("停止回放") { appState.stopMacroReplay() }
+                        .buttonStyle(.borderedProminent).tint(.red)
+                } else if appState.isRecordingMacro {
                     HStack(spacing: 8) {
                         Circle().fill(.red).frame(width: 8, height: 8)
-                        Text("正在录制 (\(appState.recordedMacroEventsCount) 次按键)")
+                        Text(appState.isRecordingPaused ? "已暂停录制" : "正在录制 (\(appState.recordedMacroEventsCount) 次按键)")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
                         Spacer()
                     }
                     HStack(spacing: 6) {
+                        Button(appState.isRecordingPaused ? "继续" : "暂停") {
+                            if appState.isRecordingPaused { appState.resumeMacroRecording() }
+                            else { appState.pauseMacroRecording() }
+                        }
                         Button("停止并保存") {
                             newMacroName = "宏 \(appState.productivity.macros.count + 1)"
                             showSaveMacroAlert = true
@@ -346,6 +353,8 @@ private struct MacrosDrawerTabView: View {
             Button("保存") {
                 appState.stopMacroRecording(saveAs: newMacroName)
             }
+        } message: {
+            Text("请确认录制内容不含敏感数据\n\(appState.recordingPreview)")
         }
     }
 }

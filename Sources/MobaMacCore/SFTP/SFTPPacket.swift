@@ -29,6 +29,7 @@ public enum SFTPPacketType: UInt8, Sendable {
     case data = 103
     case name = 104
     case attrs = 105
+    case extended = 200
 }
 
 public struct SFTPOpenFlags: OptionSet, Sendable {
@@ -410,7 +411,7 @@ public struct SFTPNameItem: Equatable, Sendable {
 }
 
 public enum SFTPResponse: Equatable, Sendable {
-    case version(UInt32)
+    case version(UInt32, posixRename: Bool = false)
     case status(requestId: UInt32, code: SFTPStatusCode, message: String)
     case handle(requestId: UInt32, handle: Data)
     case data(requestId: UInt32, payload: Data)
@@ -438,7 +439,15 @@ public enum SFTPResponse: Equatable, Sendable {
         switch type {
         case .version:
             let version = try reader.readUInt32()
-            return .version(version)
+            var posixRename = false
+            while reader.remainingCount > 0 {
+                let name = try reader.readString()
+                let value = try reader.readBytes()
+                if name == "posix-rename@openssh.com", value == Data("1".utf8) {
+                    posixRename = true
+                }
+            }
+            return .version(version, posixRename: posixRename)
 
         case .status:
             let reqId = try reader.readUInt32()
@@ -565,10 +574,11 @@ public enum SFTPPacketBuilder {
         return w.framedPacket()
     }
 
-    public static func makeRename(requestId: UInt32, oldPath: String, newPath: String) -> Data {
+    public static func makeRename(requestId: UInt32, oldPath: String, newPath: String, replace: Bool = false) -> Data {
         var w = SFTPByteWriter()
-        w.writeUInt8(SFTPPacketType.rename.rawValue)
+        w.writeUInt8(replace ? SFTPPacketType.extended.rawValue : SFTPPacketType.rename.rawValue)
         w.writeUInt32(requestId)
+        if replace { w.writeString("posix-rename@openssh.com") }
         w.writeString(oldPath)
         w.writeString(newPath)
         return w.framedPacket()

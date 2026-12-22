@@ -36,8 +36,8 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     @Published public var status: TerminalConnectionStatus = .connecting {
         didSet {
             // A confirmation belongs to one live connection only.
-            if status != .connected, pendingHighRisk != nil {
-                pendingHighRisk = nil
+            if status != oldValue, status != .connected {
+                invalidateInput()
             }
         }
     }
@@ -51,6 +51,51 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     @Published public var intelligenceEnabledForPane: Bool = true
     @Published public var lintWarning: CommandLintWarning? = nil
     @Published public private(set) var pendingHighRisk: HighRiskAssessment? = nil
+    private struct TargetState: Equatable {
+        let id: UUID
+        let connection: UUID
+        let revision: Int
+        let line: String?
+    }
+    private enum Route { case keyboard, direct, broadcast }
+    private struct Submission {
+        let targets: [TargetState]
+        let route: Route
+        let routingRevision: Int
+        let payload: String
+    }
+    private var submission: Submission?
+    private weak var inputOwner: TerminalTabController?
+    private(set) var connectionID = UUID()
+    private var inputRevision = 0
+    private(set) var pendingTargetSummary = ""
+
+    var acceptsInput: Bool {
+        guard !hasClosed else { return false }
+        switch status {
+        case .connecting, .connected: return true
+        case .error, .disconnected: return false
+        }
+    }
+
+    private var inputLocked: Bool { pendingHighRisk != nil || inputOwner?.pendingHighRisk != nil }
+
+    private func invalidateInput() {
+        connectionID = UUID()
+        if let owner = inputOwner { owner.clearSubmission() }
+        clearSubmission()
+    }
+
+    private func clearSubmission() {
+        for state in submission?.targets ?? [] {
+            if let pane = workspaceTab?.panes[state.id], pane.inputOwner === self { pane.inputOwner = nil }
+        }
+        inputOwner = nil
+        submission = nil
+        pendingTargetSummary = ""
+        if pendingHighRisk != nil { pendingHighRisk = nil }
+    }
+
     @Published public var activeErrorCapsule: OutputErrorCapsule? = nil
     @Published public var lastExecutedCommand: String = ""
 
@@ -191,7 +236,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     private func stopTransports(closeControlMaster: Bool) {
-        pendingHighRisk = nil
+        invalidateInput()
         ghostSyncWorkItem?.cancel()
         ghostSyncWorkItem = nil
         errorDiagnosisWorkItem?.cancel()
@@ -265,7 +310,66 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
     /// Sends text directly to the active transport (used by Snippets, AI insert, Quick Fix, Macros).
     public func sendTextDirect(_ text: String) {
-        guard pendingHighRisk == nil else { return }
+        _ = submitText(text, targets: [self], broadcast: false)
+    }
+
+    private var targetState: TargetState {
+        let context = terminalView.liveCommandLineContext()
+        return TargetState(id: id, connection: connectionID, revision: inputRevision,
+                           line: context.map { $0.isAlternateScreen ? "\u{1B}" : $0.lineBeforeCursor + $0.trailing })
+    }
+
+    private var liveCommand: String? {
+        guard let context = terminalView.liveCommandLineContext(), !context.isAlternateScreen else { return nil }
+        return TerminalPromptLineExtractor.extractActiveCommand(
+            fromLineBeforeCursor: context.lineBeforeCursor + context.trailing)
+    }
+
+    private var shouldGuard: Bool {
+        intelligenceEnabledForPane && appState?.settings.commandIntelligenceEnabled == true &&
+        (appState?.settings.highRiskGuardForProductionOnly == false || session.environmentTag.isHighRisk)
+    }
+
+    // Commands with an automatic return are staged before any bytes reach any target.
+    @discardableResult
+    func submitText(_ text: String, targets: [TerminalTabController], broadcast: Bool, pendingLine: String = "") -> Bool {
+        guard !targets.isEmpty, !inputLocked, targets.allSatisfy({ $0.acceptsInput && !$0.inputLocked }) else { return false }
+        if text.contains(where: \.isNewline),
+           intercept(text, command: pendingLine + text, route: broadcast ? .broadcast : .direct, targets: targets) {
+            return false
+        }
+        for target in targets { target.writeText(text) }
+        return true
+    }
+
+    private func intercept(_ payload: String, command: String, route: Route,
+                           targets: [TerminalTabController]) -> Bool {
+        guard !targets.isEmpty, targets.allSatisfy({ !$0.inputLocked && $0.acceptsInput }) else { return true }
+        let guarded = targets.filter(\.shouldGuard)
+        guard !guarded.isEmpty else { return false }
+        var candidates = [command]
+        for target in guarded {
+            let line = target.liveCommand ?? target.currentInputLine
+            let candidate = route == .keyboard ? line : line + payload
+            if candidate != command { candidates.append(candidate) }
+        }
+        for candidate in candidates {
+            let lines = candidate.components(separatedBy: .newlines)
+            guard let risk = lines.lazy.compactMap({ self.intelligenceEngine.assessRisk(command: $0) }).first else { continue }
+            let names = targets.map { "\($0.session.name)（\($0.session.environmentTag.displayName)）" }
+            pendingTargetSummary = "\(targets.count) 个目标 · " + names.joined(separator: "、")
+            submission = Submission(targets: targets.map(\.targetState), route: route,
+                                    routingRevision: workspaceTab?.routingRevision ?? 0, payload: payload)
+            for target in targets { target.inputOwner = self }
+            pendingHighRisk = HighRiskAssessment(severity: risk.severity, command: candidate.trimmingCharacters(in: .newlines),
+                                                  reason: risk.reason)
+            dismissGhost()
+            return true
+        }
+        return false
+    }
+
+    private func writeText(_ text: String) {
         let bytes = Array(text.utf8)
         writeBytesToTransport(bytes[...])
         if text.hasSuffix("\r") || text.hasSuffix("\n") {
@@ -284,7 +388,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
     /// Receives broadcasted bytes from another pane during MultiExec mode.
     public func receiveBroadcastBytes(_ bytes: ArraySlice<UInt8>) {
-        guard pendingHighRisk == nil else { return }
+        guard !inputLocked else { return }
         writeBytesToTransport(bytes)
     }
 
@@ -355,19 +459,42 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     func resolvePendingHighRisk(execute: Bool) {
-        guard let assessment = pendingHighRisk else { return }
-        pendingHighRisk = nil
-        if execute {
-            lastExecutedCommand = assessment.command
-            appState?.commandHistoryStore.record(command: assessment.command, hostKey: session.historyHostKey)
-            pendingCommandOutputBuffer = ""
-            activeErrorCapsule = nil
+        guard let assessment = pendingHighRisk, let pending = submission else { return }
+        let targets: [TerminalTabController]
+        switch pending.route {
+        case .keyboard: targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
+        case .direct: targets = [self]
+        case .broadcast: targets = workspaceTab?.broadcastTargets ?? []
         }
-        resetIntelligenceLine()
-        // Only send the resolved Enter or Ctrl+C, never the confirmation keystroke.
-        let bytes: [UInt8] = [execute ? 0x0D : 0x03]
-        sendUserInput(bytes[...])
+        let valid = (pending.route == .direct || pending.routingRevision == (workspaceTab?.routingRevision ?? 0))
+            && targets.allSatisfy { $0.acceptsInput && $0.inputOwner === self }
+            && targets.map(\.targetState) == pending.targets
+        clearSubmission()
+        guard valid else {
+            appState?.showToast("目标、连接或命令已变化，未发送。请核对后重新提交", style: .warning)
+            return
+        }
+        if pending.route == .keyboard && pending.payload == "\r" {
+            let bytes: [UInt8] = [execute ? 0x0D : 0x03]
+            recordInput(Data(bytes))
+            for target in targets {
+                if execute { target.rememberExecution(assessment.command) }
+                target.resetIntelligenceLine()
+                _ = target.cwdTracker.observeUserInput(bytes[...])
+                target.writeBytesToTransport(bytes[...])
+            }
+        } else if execute {
+            for target in targets { target.writeText(pending.payload) }
+        }
         workspaceTab?.focusPane(id)
+    }
+
+    private func rememberExecution(_ command: String) {
+        guard !command.isEmpty, intelligenceEnabledForPane, appState?.settings.commandIntelligenceEnabled == true else { return }
+        lastExecutedCommand = command
+        appState?.commandHistoryStore.record(command: command, hostKey: session.historyHostKey)
+        pendingCommandOutputBuffer = ""
+        activeErrorCapsule = nil
     }
 
     public func runQuickFixFromErrorCapsule() {
@@ -394,7 +521,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     private func syncInlineGhostFromLiveScreen() {
-        guard pendingHighRisk == nil, intelligenceEnabledForPane,
+        guard !inputLocked, intelligenceEnabledForPane,
               appState?.settings.commandIntelligenceEnabled == true,
               let appState else {
             dismissGhost()
@@ -788,6 +915,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     // MARK: - Stream I/O Helpers
 
     private func writeBytesToTransport(_ data: ArraySlice<UInt8>) {
+        inputRevision &+= 1
         if let proc = localProcess {
             proc.send(data: data)
         } else if let serial = serialTransport {
@@ -803,6 +931,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     private func handleIncomingStreamBytes(_ slice: ArraySlice<UInt8>) {
         let outputBytes = highlightEngine.process(slice)
         terminalView.feed(byteArray: outputBytes[...])
+        if appState?.isRecordingMacro == true, isSensitivePrompt { appState?.pauseMacroRecording() }
 
         if let detectedPath = cwdTracker.observeTerminalOutput(slice) {
             handleDetectedCWD(detectedPath)
@@ -861,6 +990,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
 extension TerminalTabController: @preconcurrency LocalProcessDelegate {
     public func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        guard source === localProcess else { return }
         controlMonitorTask?.cancel()
         remoteMonitorTask?.cancel()
         let rawStatus = exitCode ?? 0
@@ -934,7 +1064,7 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
         }
 
         // Freeze the intercepted line, including repeated Enter and pasted single letters.
-        guard pendingHighRisk == nil else { return }
+        guard !inputLocked else { return }
 
         // Only notify focus change if this pane isn't already focused (avoids SwiftUI redraw on every single keystroke!)
         if workspaceTab?.focusedPaneId != id {
@@ -942,9 +1072,12 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
         }
 
         // Check command intelligence & high-risk interception (only outside alternate screen)
-        if intelligenceEnabledForPane,
-           appState?.settings.commandIntelligenceEnabled == true,
-           !terminalView.getTerminal().isCurrentBufferAlternate {
+        if !terminalView.getTerminal().isCurrentBufferAlternate {
+            if data.count > 1, data.contains(13) || data.contains(10) {
+                let text = String(decoding: data, as: UTF8.self)
+                let targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
+                if intercept(text, command: text, route: .keyboard, targets: targets) { return }
+            }
 
             // When inline ghost text is visible:
             // - Right Arrow (`\e[C` or `\eOC`) accepts the full inline ghost suggestion!
@@ -970,24 +1103,10 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
 
             // Check if this keystroke is Enter (CR / LF)
             if data.count == 1, let single = data.first, (single == 0x0D || single == 0x0A) {
-                // Read exact command directly from live screen before Enter executes!
-                var candidateCmd = currentInputLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let ctx = terminalView.liveCommandLineContext(),
-                   let live = TerminalPromptLineExtractor.extractActiveCommand(fromLineBeforeCursor: ctx.lineBeforeCursor) {
-                    candidateCmd = live.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if !candidateCmd.isEmpty {
-                    let shouldGuard = (appState?.settings.highRiskGuardForProductionOnly == false) || session.environmentTag.isHighRisk
-                    if shouldGuard, let risk = intelligenceEngine.assessRisk(command: candidateCmd) {
-                        pendingHighRisk = risk
-                        resetIntelligenceLine()
-                        return // Block Enter until user explicitly confirms!
-                    }
-                    lastExecutedCommand = candidateCmd
-                    appState?.commandHistoryStore.record(command: candidateCmd, hostKey: session.historyHostKey)
-                    pendingCommandOutputBuffer = ""
-                    activeErrorCapsule = nil
-                }
+                let command = (liveCommand ?? currentInputLine).trimmingCharacters(in: .whitespacesAndNewlines)
+                let targets = workspaceTab?.keyboardTargets(from: self) ?? [self]
+                if intercept("\r", command: command, route: .keyboard, targets: targets) { return }
+                rememberExecution(command)
                 resetIntelligenceLine()
             } else {
                 // Clear stale ghost immediately while waiting for PTY echo so cursor never flickers with wrong text
@@ -998,8 +1117,20 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
         sendUserInput(data)
     }
 
+    private func recordInput(_ data: Data) {
+        guard let appState, appState.isRecordingMacro else { return }
+        if isSensitivePrompt { appState.pauseMacroRecording() }
+        appState.recordMacroBytesIfNeeded(data)
+    }
+
+    var isSensitivePrompt: Bool {
+        let prompt = terminalView.liveCommandLineContext()?.lineBeforeCursor ?? ""
+        return prompt.range(of: #"(?i)(password|passwd|passphrase|verification code|otp|pin|one.time code|密码|口令|验证码|动态码)[^:\n：]{0,80}[:：]\s*$"#,
+                            options: .regularExpression) != nil
+    }
+
     private func sendUserInput(_ data: ArraySlice<UInt8>) {
-        appState?.recordMacroBytesIfNeeded(Data(data))
+        recordInput(Data(data))
         if let candidate = cwdTracker.observeUserInput(data) {
             handleDetectedCWD(candidate)
         }

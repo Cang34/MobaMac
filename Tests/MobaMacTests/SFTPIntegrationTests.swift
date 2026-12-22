@@ -173,3 +173,51 @@ private final class LockedFlag: @unchecked Sendable {
         }
     }
 }
+
+extension SFTPIntegrationTests {
+    @Test("Cancel keeps both same-name originals and removes only partial files", arguments: [0, 65536, 524288])
+    func cancellationIsAtomic(at threshold: Int64) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("src")
+        let dst = root.appendingPathComponent("dst")
+        let original = Data(repeating: 65, count: 131072)
+        let replacement = Data(repeating: 66, count: 524288)
+        try original.write(to: dst)
+        try replacement.write(to: src)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: dst.path)
+        let client = SFTPClient()
+        try await client.connectExecutable(executable: "/usr/libexec/sftp-server")
+        for upload in [true, false] {
+            let cancel: @Sendable (Int64, Int64) -> Void = { done, _ in
+                if done >= threshold { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+            let task = Task {
+                if upload { try await client.uploadFile(localURL: src, remotePath: dst.path, progress: cancel) }
+                else { try await client.downloadFile(remotePath: src.path, localURL: dst, progress: cancel) }
+            }
+            do { try await task.value; Issue.record("Expected cancellation") }
+            catch SFTPError.cancelled {} catch is CancellationError {}
+            #expect(try Data(contentsOf: dst) == original)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
+        }
+        try await client.uploadFile(localURL: src, remotePath: dst.path)
+        #expect(try Data(contentsOf: dst) == replacement)
+        try await client.writeData(original, to: dst.path)
+        #expect(try await client.stat(dst.path).permissionBits == 0o640)
+        try await client.downloadFile(remotePath: src.path, localURL: dst)
+        #expect(try Data(contentsOf: dst) == replacement)
+        #expect(try await client.stat(dst.path).permissionBits == 0o640)
+        await client.disconnect()
+    }
+
+    @Test("Remote text preserves byte encoding and rejects lossy writes")
+    func textRoundTrip() throws {
+        let latin = Data([99, 97, 102, 233, 10])
+        let source = try RemoteText(latin)
+        #expect(try source.encode(source.text) == latin)
+        #expect(throws: SFTPError.self) { try source.encode("中文") }
+        #expect(throws: SFTPError.self) { try RemoteText(Data([0, 1])) }
+    }
+}

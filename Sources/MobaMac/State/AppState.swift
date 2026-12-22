@@ -56,7 +56,8 @@ public struct BuiltInEditorDocument: Identifiable {
     public let sessionName: String
     public let remotePath: String
     public let fileName: String
-    public var content: String
+    public let content: String
+    public let encodingLabel: String
     public let onSave: @Sendable (String) async throws -> Void
 }
 
@@ -133,7 +134,9 @@ public final class AppState: ObservableObject {
 
     // Tabs (each tab holds a recursive SplitNode of panes!)
     @Published public var tabs: [WorkspaceTab] = []
-    @Published public var selectedTabID: UUID? = nil // nil => Home Dashboard
+    @Published public var selectedTabID: UUID? = nil {
+        didSet { if oldValue != selectedTabID { stopMacroReplay() } }
+    }
 
     // Layout & Modal State
     @Published public var isSidebarVisible: Bool = true
@@ -155,6 +158,9 @@ public final class AppState: ObservableObject {
     // Phase 2: Macro Recorder
     @Published public var isRecordingMacro: Bool = false
     @Published public var recordedMacroEventsCount: Int = 0
+    @Published public private(set) var isRecordingPaused = false
+    @Published public private(set) var isReplayingMacro = false
+    private var replayTask: Task<Void, Never>?
     private var recordingEvents: [MacroKeystrokeEvent] = []
     private var lastMacroEventTime: Date? = nil
 
@@ -490,6 +496,7 @@ public final class AppState: ObservableObject {
     }
 
     public func shutdownAllSessions() {
+        stopMacroReplay()
         for task in transferTasks.values {
             task.cancel()
         }
@@ -564,13 +571,32 @@ public final class AppState: ObservableObject {
         recordingEvents = []
         lastMacroEventTime = Date()
         recordedMacroEventsCount = 0
+        stopMacroReplay()
+        isRecordingPaused = false
         isRecordingMacro = true
         showToast("已开始录制宏，在终端输入的操作将被捕获", style: .info)
         focusActiveTerminal(forceOverTextInput: true)
     }
 
+    public func pauseMacroRecording() {
+        guard isRecordingMacro, !isRecordingPaused else { return }
+        isRecordingPaused = true
+        lastMacroEventTime = nil
+        showToast("宏录制已暂停，请在完成敏感输入后手动继续", style: .warning)
+    }
+
+    public func resumeMacroRecording() {
+        guard isRecordingMacro, activeTab?.isSensitivePrompt == false else { return }
+        isRecordingPaused = false
+        focusActiveTerminal()
+    }
+
+    var recordingPreview: String {
+        RecordedMacro(name: "", events: recordingEvents).previewText
+    }
+
     public func recordMacroBytesIfNeeded(_ bytes: Data) {
-        guard isRecordingMacro, !bytes.isEmpty else { return }
+        guard isRecordingMacro, !isRecordingPaused, !bytes.isEmpty else { return }
         let now = Date()
         let deltaMs: Int
         if let last = lastMacroEventTime {
@@ -585,6 +611,7 @@ public final class AppState: ObservableObject {
 
     public func stopMacroRecording(saveAs name: String?) {
         isRecordingMacro = false
+        isRecordingPaused = false
         let captured = recordingEvents
         recordingEvents = []
         recordedMacroEventsCount = 0
@@ -607,24 +634,40 @@ public final class AppState: ObservableObject {
         persistProductivity()
     }
 
+    public func stopMacroReplay() {
+        guard isReplayingMacro else { return }
+        replayTask?.cancel()
+        replayTask = nil
+        isReplayingMacro = false
+    }
+
     public func replayMacro(_ macro: RecordedMacro, fastMode: Bool = false, broadcastToMultiExec: Bool = false) {
-        guard let workspace = activeWorkspaceTab else {
-            showToast("请先打开一个终端标签页", style: .warning)
-            return
-        }
-        showToast("正在回放宏「\(macro.name)」...", style: .info)
+        guard let workspace = activeWorkspaceTab, let source = workspace.focusedPane, !isRecordingMacro else { return }
+        let broadcast = broadcastToMultiExec && workspace.isMultiExecEnabled
+        let targets = broadcast ? workspace.broadcastTargets : [source]
+        guard !targets.isEmpty else { return }
+        let connections = targets.map(\.connectionID)
+        stopMacroReplay()
+        isReplayingMacro = true
         focusActiveTerminal(forceOverTextInput: true)
-        Task { @MainActor in
+        replayTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.stopMacroReplay() } }
+            var pendingLine = ""
             for event in macro.events {
-                if !fastMode && event.delayMilliseconds > 15 {
-                    let waitMs = min(event.delayMilliseconds, 1500)
-                    try? await Task.sleep(for: .milliseconds(waitMs))
-                } else if fastMode {
-                    try? await Task.sleep(for: .milliseconds(15))
+                let delay = fastMode ? 15 : min(event.delayMilliseconds, 1500)
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled, let self else { return }
+                let current = broadcast ? workspace.broadcastTargets : [source]
+                guard self.activeTab === source, current.map(\.connectionID) == connections,
+                      current.allSatisfy({ $0.acceptsInput && !$0.isSensitivePrompt }),
+                      let str = String(data: event.bytes, encoding: .utf8),
+                      workspace.sendCommand(str, execute: false, broadcastToMultiExec: broadcast, pendingLine: pendingLine)
+                else {
+                    self.showToast("宏回放已停止，请核对终端和提示", style: .warning)
+                    return
                 }
-                if let str = String(data: event.bytes, encoding: .utf8) {
-                    workspace.sendCommand(str, execute: false, broadcastToMultiExec: broadcastToMultiExec)
-                }
+                pendingLine = (pendingLine + str).components(separatedBy: .newlines).last ?? ""
+                await Task.yield()
             }
         }
     }

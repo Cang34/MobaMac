@@ -137,7 +137,9 @@ struct BuiltInEditorSheet: View {
 
     let document: BuiltInEditorDocument
     @State private var text: String = ""
-    @State private var isDirty: Bool = false
+    @State private var savedText = ""
+    @State private var confirmClose = false
+    private var isDirty: Bool { !text.utf8.elementsEqual(savedText.utf8) }
     @State private var isSaving: Bool = false
     @State private var statusText: String = ""
 
@@ -184,11 +186,12 @@ struct BuiltInEditorSheet: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(isSaving)
+                .disabled(isSaving || !isDirty)
 
                 Button("关闭") {
-                    dismiss()
+                    if isDirty { confirmClose = true } else { dismiss() }
                 }
+                .disabled(isSaving)
                 .controlSize(.small)
             }
             .padding(.horizontal, 16)
@@ -202,14 +205,11 @@ struct BuiltInEditorSheet: View {
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .background(Color(nsColor: .textBackgroundColor))
-                .onChange(of: text) { _, _ in
-                    isDirty = (text != document.content)
-                }
 
             Divider()
 
             HStack {
-                Text("UTF-8 · \(text.components(separatedBy: .newlines).count) 行 · \(text.utf8.count) 字节")
+                Text("\(document.encodingLabel) · \(text.components(separatedBy: .newlines).count) 行")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -221,13 +221,20 @@ struct BuiltInEditorSheet: View {
             .padding(.vertical, 6)
         }
         .frame(minWidth: 680, minHeight: 500)
+        .interactiveDismissDisabled(isDirty || isSaving)
+        .confirmationDialog("有未保存的修改", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("保存并关闭") { saveFile(closeAfterSave: true) }
+            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("返回编辑", role: .cancel) {}
+        }
         .onAppear {
             text = document.content
+            savedText = document.content
         }
     }
 
-    private func saveFile() {
-        guard !isSaving else { return }
+    private func saveFile(closeAfterSave: Bool = false) {
+        guard !isSaving, isDirty else { return }
         isSaving = true
         statusText = "正在回传..."
         let snapshot = text
@@ -235,8 +242,10 @@ struct BuiltInEditorSheet: View {
             do {
                 try await document.onSave(snapshot)
                 isSaving = false
-                isDirty = false
-                statusText = "已保存"
+                savedText = snapshot
+                statusText = isDirty ? "已有新修改尚未保存" : "已保存"
+                if isDirty { return }
+                if closeAfterSave { dismiss() }
                 appState.showToast("已保存并回传 \(document.fileName)", style: .success)
             } catch {
                 isSaving = false

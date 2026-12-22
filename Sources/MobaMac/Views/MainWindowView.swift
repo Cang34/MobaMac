@@ -255,6 +255,7 @@ private struct TopTabBarView: View {
                 } label: {
                     Label("四分屏网格模板", systemImage: "rectangle.split.2x2")
                 }
+                .disabled(appState.activeWorkspaceTab?.canApplyFourPanePreset != true)
                 Divider()
                 Button {
                     appState.activeWorkspaceTab?.toggleZoomFocused()

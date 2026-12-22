@@ -241,17 +241,17 @@ public final class MobaTerminalView: TerminalView {
     }
 
     /// Reads the live active screen line right out of SwiftTerm's terminal buffer.
-    public func liveCommandLineContext() -> (lineBeforeCursor: String, hasTextAfterCursor: Bool, isAlternateScreen: Bool)? {
+    public func liveCommandLineContext() -> (lineBeforeCursor: String, hasTextAfterCursor: Bool, isAlternateScreen: Bool, trailing: String)? {
         let term = getTerminal()
         if term.isCurrentBufferAlternate {
-            return ("", false, true)
+            return ("", false, true, "")
         }
         let cursor = term.getCursorLocation()
         guard let line = term.getLine(row: cursor.y) else { return nil }
         let before = line.translateToString(trimRight: false, startCol: 0, endCol: cursor.x)
         let after = line.translateToString(trimRight: true, startCol: cursor.x, endCol: term.cols)
         let hasAfter = !after.trimmingCharacters(in: .whitespaces).isEmpty
-        return (before, hasAfter, false)
+        return (before, hasAfter, false, after)
     }
 
     public override func layout() {
