@@ -4,6 +4,16 @@ import Testing
 
 @Suite("MobaMac Core Unit Tests")
 struct CoreUnitTests {
+    @Test("Scrollback accepts existing custom limits and bounds invalid settings")
+    func scrollbackSettings() throws {
+        let legacy = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(legacy.effectiveScrollbackLines == 10_000)
+        let custom = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"scrollbackLines":8192}"#.utf8))
+        #expect(custom.effectiveScrollbackLines == 8192)
+        #expect(AppSettings(scrollbackLines: -1).effectiveScrollbackLines == 10_000)
+        #expect(AppSettings(scrollbackLines: Int.max).effectiveScrollbackLines == 100_000)
+    }
+
     @Test("Quick Connect parses user@host:port, ssh prefix, and IPv6")
     func quickConnectParsing() {
         let s1 = SessionConfig.fromQuickConnect("root@10.0.0.5:2222")

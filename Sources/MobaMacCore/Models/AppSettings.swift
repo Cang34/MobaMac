@@ -289,6 +289,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var fontFamily: String
     public var fontSize: Double
     public var scrollbackLines: Int
+    public static let defaultScrollbackLines = 10_000
+    public static let maximumScrollbackLines = 100_000
+
+    /// Bound the allocation even when an older settings file was edited by hand.
+    public var effectiveScrollbackLines: Int {
+        scrollbackLines > 0 ? min(scrollbackLines, Self.maximumScrollbackLines) : Self.defaultScrollbackLines
+    }
+
     public var copyOnSelect: Bool
     public var rightClickPaste: Bool
     public var optionAsMeta: Bool
@@ -328,7 +336,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoMatchTerminalTheme: Bool = false,
         fontFamily: String = "SF Mono",
         fontSize: Double = 13.0,
-        scrollbackLines: Int = 10000,
+        scrollbackLines: Int = AppSettings.defaultScrollbackLines,
         copyOnSelect: Bool = false,
         rightClickPaste: Bool = true,
         optionAsMeta: Bool = true,

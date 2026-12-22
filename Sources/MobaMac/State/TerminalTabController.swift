@@ -290,6 +290,10 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         let theme = settings.effectiveTheme(isSystemDark: isSystemDark)
         terminalView.applyPalette(theme.palette)
         terminalView.applyFont(family: settings.fontFamily, size: CGFloat(settings.fontSize))
+        let limit = settings.effectiveScrollbackLines
+        if session.protocolType.usesTerminalView, terminalView.getTerminal().options.scrollback != limit {
+            terminalView.changeScrollback(limit)
+        }
         terminalView.copyOnSelectEnabled = settings.copyOnSelect
         terminalView.rightClickPasteEnabled = settings.rightClickPaste
         terminalView.optionAsMetaKey = settings.optionAsMeta

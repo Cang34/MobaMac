@@ -26,6 +26,44 @@ final class WorkspaceToolsTests {
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
+    @Test("Terminal output older than 500 rows remains scrollable and searchable")
+    func scrollback() {
+        let view = pane.terminalView
+        let terminal = view.getTerminal()
+        #expect(terminal.options.scrollback == 10_000)
+        view.feed(text: "first-output-marker\r\n" + String(repeating: "log entry\r\n", count: 2_500))
+        view.scroll(toPosition: 0)
+        #expect(terminal.getLine(row: 0)?.translateToString(trimRight: true).contains("first-output-marker") == true)
+        #expect(view.findNext("first-output-marker", scrollToResult: false))
+
+        app.settings.scrollbackLines = 50_000
+        #expect(terminal.options.scrollback == 50_000)
+        #expect(terminal.bufferLine(atRow: 0)?.translateToString(trimRight: true).contains("first-output-marker") == true)
+        #expect(app.persistence.loadSettings().scrollbackLines == 50_000)
+        view.scroll(toPosition: 1)
+        view.feed(text: "live-prompt")
+        app.settings.scrollbackLines = 1_000
+        #expect(terminal.getTopVisibleRow() == 1_000)
+        #expect(!view.findNext("first-output-marker", scrollToResult: false))
+        #expect(view.findNext("live-prompt", scrollToResult: false))
+    }
+
+    @Test("Scrollback settings apply to background tabs, new splits and the normal screen only")
+    func scrollbackAcrossPanes() {
+        let other = TerminalTabController(session: .makeLocalShell(), appState: app)
+        app.tabs.append(WorkspaceTab(rootPane: other, appState: app))
+        pane.terminalView.feed(text: "\u{1B}[?1049h")
+        app.settings.scrollbackLines = 20_000
+        #expect(other.terminalView.getTerminal().options.scrollback == 20_000)
+        #expect(pane.terminalView.getTerminal().isCurrentBufferAlternate)
+        pane.terminalView.feed(text: String(repeating: "fullscreen\r\n", count: 100))
+        #expect(!pane.terminalView.canScroll)
+        pane.terminalView.feed(text: "\u{1B}[?1049l")
+        #expect(pane.terminalView.getTerminal().options.scrollback == 20_000)
+        let split = TerminalTabController(session: .makeLocalShell(), appState: app)
+        #expect(split.terminalView.getTerminal().options.scrollback == 20_000)
+    }
+
     @Test("Restore preserves split position, selected tab and focus without reconnect or broadcast")
     func restore() throws {
         let other = TerminalTabController(session: .makeLocalShell(), appState: app)

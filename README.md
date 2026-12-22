@@ -8,7 +8,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.1.0.dmg`，Apple Silicon, macOS 14+）。
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.1.1.dmg`，Apple Silicon, macOS 14+）。
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -17,8 +17,9 @@
 xattr -cr /Applications/MobaMac.app
 ```
 
-## 1.1.0 使用指南
+## 使用指南
 
+- **终端回滚**　每个窗格默认保留 10,000 行历史输出。在「设置 → 终端与外观 → 终端历史输出」可调到 100,000 行，已打开的窗格同步生效。用 ⌘F 搜索当前会话的输出。调大上限无法找回已被丢弃的内容，关闭窗格后回滚记录随之清除。
 - **工作区恢复**　正常退出后重新打开，保留标签顺序、分屏比例和焦点。恢复的窗格先保持断开，按 R 或点击重连。不会恢复终端进程、屏幕内容或广播状态。
 - **粘贴前核对**　使用 ⌘V 或右键粘贴多行内容时，可预览命令、目标和末尾换行。收件窗格或命令行有变化时需要重新粘贴。高危内容仍需单独确认。
 - **本地命令历史**　按 Ctrl+R，输入关键词，在当前主机或全部主机中查找。选中后按回车填入，回到终端再按回车才执行。需要让远端 Shell 自行处理 Ctrl+R 时，在「设置 → 工作区」关闭此快捷键。
@@ -96,6 +97,6 @@ xattr -cr /Applications/MobaMac.app
 # 编译打包独立可双击运行的 dist/MobaMac.app
 ./scripts/build_app.sh
 
-# 同时生成安装包 dist/MobaMac-1.1.0.dmg
+# 同时生成安装包 dist/MobaMac-1.1.1.dmg
 ./scripts/build_app.sh --dmg
 ```

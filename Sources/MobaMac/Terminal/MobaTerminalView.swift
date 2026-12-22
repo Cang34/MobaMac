@@ -149,7 +149,8 @@ public final class MobaTerminalView: TerminalView {
 
     public func applyFont(family: String, size: CGFloat) {
         let resolved = Formatters.resolveTerminalFont(family: family, size: Double(size))
-        self.font = resolved
+        // Reassigning the same font resets the terminal and clears the current selection.
+        if self.font != resolved { self.font = resolved }
         ghostOverlay.terminalFont = resolved
         refreshInlineGhostLayout()
     }

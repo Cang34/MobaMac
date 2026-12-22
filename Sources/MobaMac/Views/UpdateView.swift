@@ -3,7 +3,7 @@ import MobaMacCore
 
 @MainActor
 final class UpdateController: ObservableObject {
-    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.1"
     @Published private(set) var release: AppRelease?
     @Published private(set) var message = ""
     @Published private(set) var busy = false

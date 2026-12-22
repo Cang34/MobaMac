@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var newRulePattern: String = ""
     @State private var newRuleColorHex: String = "#FF6B6B"
     @State private var newRuleBold: Bool = true
+    @State private var proposedScrollback: Int?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +82,36 @@ struct SettingsView: View {
         }.formStyle(.grouped)
     }
 
+    private var scrollbackPicker: some View {
+        let current = appState.settings.effectiveScrollbackLines
+        let choices = Set([1_000, 5_000, AppSettings.defaultScrollbackLines, 20_000, 50_000,
+                           AppSettings.maximumScrollbackLines, current]).sorted()
+        return Picker("每个窗格的回滚行数", selection: Binding(
+            get: { current },
+            set: { limit in
+                let wouldTrim = limit < current && appState.allPanes.contains { pane in
+                    let term = pane.terminalView.getTerminal()
+                    return term.isCurrentBufferAlternate || term.bufferLine(atRow: term.rows + limit) != nil
+                }
+                if wouldTrim { proposedScrollback = limit }
+                else { appState.settings.scrollbackLines = limit }
+            }
+        )) {
+            ForEach(choices, id: \.self) { lines in
+                Text("\(lines.formatted()) 行").tag(lines)
+            }
+        }
+        .alert("缩短回滚记录？", isPresented: Binding(
+            get: { proposedScrollback != nil },
+            set: { if !$0 { proposedScrollback = nil } }
+        ), presenting: proposedScrollback) { limit in
+            Button("取消", role: .cancel) {}
+            Button("缩短", role: .destructive) { appState.settings.scrollbackLines = limit }
+        } message: { limit in
+            Text("每个窗格将只保留最近 \(limit.formatted()) 行回滚记录。更早的输出会被丢弃，无法恢复。")
+        }
+    }
+
     private var terminalAndAppearanceTab: some View {
         Form {
             Section("应用外观") {
@@ -92,6 +123,12 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
 
                 Toggle("浅色模式下自动切换为浅色终端配色", isOn: $appState.settings.autoMatchTerminalTheme)
+            }
+
+            Section("终端历史输出") {
+                scrollbackPicker
+                Text("向上滚动或按 ⌘F 查找当前会话的输出。行数越多，占用的内存越大。关闭窗格后不会保留输出。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("终端配色与字体") {
