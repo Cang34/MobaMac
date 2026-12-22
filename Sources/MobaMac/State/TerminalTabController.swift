@@ -33,7 +33,14 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     public let id: UUID
     public private(set) var session: SessionConfig
     @Published public var title: String
-    @Published public var status: TerminalConnectionStatus = .connecting
+    @Published public var status: TerminalConnectionStatus = .connecting {
+        didSet {
+            // A confirmation belongs to one live connection only.
+            if status != .connected, pendingHighRisk != nil {
+                pendingHighRisk = nil
+            }
+        }
+    }
     @Published public var currentDirectory: String = ""
 
     // Phase 2: Remote Monitor (SSH)
@@ -43,7 +50,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     // Phase 3: Command Intelligence State (Inline Ghost Text + Non-overlapping Alerts)
     @Published public var intelligenceEnabledForPane: Bool = true
     @Published public var lintWarning: CommandLintWarning? = nil
-    @Published public var pendingHighRisk: HighRiskAssessment? = nil
+    @Published public private(set) var pendingHighRisk: HighRiskAssessment? = nil
     @Published public var activeErrorCapsule: OutputErrorCapsule? = nil
     @Published public var lastExecutedCommand: String = ""
 
@@ -184,6 +191,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     private func stopTransports(closeControlMaster: Bool) {
+        pendingHighRisk = nil
         ghostSyncWorkItem?.cancel()
         ghostSyncWorkItem = nil
         errorDiagnosisWorkItem?.cancel()
@@ -257,6 +265,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
     /// Sends text directly to the active transport (used by Snippets, AI insert, Quick Fix, Macros).
     public func sendTextDirect(_ text: String) {
+        guard pendingHighRisk == nil else { return }
         let bytes = Array(text.utf8)
         writeBytesToTransport(bytes[...])
         if text.hasSuffix("\r") || text.hasSuffix("\n") {
@@ -275,6 +284,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
 
     /// Receives broadcasted bytes from another pane during MultiExec mode.
     public func receiveBroadcastBytes(_ bytes: ArraySlice<UInt8>) {
+        guard pendingHighRisk == nil else { return }
         writeBytesToTransport(bytes)
     }
 
@@ -291,9 +301,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     public func acceptGhostSuffix() {
         guard let suffix = ghostSuffix, !suffix.isEmpty else { return }
         dismissGhost()
-        let bytes = Array(suffix.utf8)
-        writeBytesToTransport(bytes[...])
-        workspaceTab?.broadcastUserInput(bytes[...], from: id)
+        sendUserInput(Array(suffix.utf8)[...])
         currentInputLine += suffix
     }
 
@@ -304,9 +312,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
             acceptGhostSuffix()
             return
         }
-        let bytes = Array(chunk.utf8)
-        writeBytesToTransport(bytes[...])
-        workspaceTab?.broadcastUserInput(bytes[...], from: id)
+        sendUserInput(Array(chunk.utf8)[...])
         currentInputLine += chunk
         let remaining = String(suffix.dropFirst(chunk.count))
         ghostSuffix = remaining.isEmpty ? nil : remaining
@@ -325,26 +331,43 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
         focusTerminal(forceOverTextInput: true)
     }
 
-    public func confirmPendingHighRiskExecution() {
-        guard let assessment = pendingHighRisk else { return }
-        pendingHighRisk = nil
-        lastExecutedCommand = assessment.command
-        appState?.commandHistoryStore.record(command: assessment.command, hostKey: session.historyHostKey)
-        resetIntelligenceLine()
-        let cr: [UInt8] = [0x0D]
-        writeBytesToTransport(cr[...])
-        workspaceTab?.broadcastUserInput(cr[...], from: id)
-        focusTerminal(forceOverTextInput: true)
+    // Only accept a key event from the terminal that owns the visible prompt.
+    // SwiftTerm's byte stream also contains paste, IME and terminal responses.
+    func handleHighRiskKeyDown(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, pendingHighRisk != nil, appState?.activeTab === self,
+              let window = terminalView.window, event.window === window,
+              window.isKeyWindow, window.attachedSheet == nil,
+              window.firstResponder === terminalView, !terminalView.hasMarkedText(),
+              !event.modifierFlags.contains(.command) else { return false }
+
+        guard !event.isARepeat else { return true }
+        let flags = event.modifierFlags.intersection([.control, .option, .shift, .function])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        switch (key, flags) {
+        case ("y", []), ("y", .shift):
+            resolvePendingHighRisk(execute: true)
+        case ("n", []), ("n", .shift), ("\u{1B}", []), ("c", .control):
+            resolvePendingHighRisk(execute: false)
+        default:
+            break
+        }
+        return true
     }
 
-    public func cancelPendingHighRiskExecution() {
+    func resolvePendingHighRisk(execute: Bool) {
+        guard let assessment = pendingHighRisk else { return }
         pendingHighRisk = nil
+        if execute {
+            lastExecutedCommand = assessment.command
+            appState?.commandHistoryStore.record(command: assessment.command, hostKey: session.historyHostKey)
+            pendingCommandOutputBuffer = ""
+            activeErrorCapsule = nil
+        }
         resetIntelligenceLine()
-        // Send Ctrl+C to cleanly abort the dangerous command line without executing it
-        let ctrlC: [UInt8] = [0x03]
-        writeBytesToTransport(ctrlC[...])
-        workspaceTab?.broadcastUserInput(ctrlC[...], from: id)
-        focusTerminal(forceOverTextInput: true)
+        // Only send the resolved Enter or Ctrl+C, never the confirmation keystroke.
+        let bytes: [UInt8] = [execute ? 0x0D : 0x03]
+        sendUserInput(bytes[...])
+        workspaceTab?.focusPane(id)
     }
 
     public func runQuickFixFromErrorCapsule() {
@@ -371,7 +394,7 @@ public final class TerminalTabController: NSObject, ObservableObject, Identifiab
     }
 
     private func syncInlineGhostFromLiveScreen() {
-        guard intelligenceEnabledForPane,
+        guard pendingHighRisk == nil, intelligenceEnabledForPane,
               appState?.settings.commandIntelligenceEnabled == true,
               let appState else {
             dismissGhost()
@@ -910,8 +933,8 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
             break
         }
 
-        // Record into active Macro if user is recording
-        appState?.recordMacroBytesIfNeeded(Data(data))
+        // Freeze the intercepted line, including repeated Enter and pasted single letters.
+        guard pendingHighRisk == nil else { return }
 
         // Only notify focus change if this pane isn't already focused (avoids SwiftUI redraw on every single keystroke!)
         if workspaceTab?.focusedPaneId != id {
@@ -957,7 +980,7 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
                     let shouldGuard = (appState?.settings.highRiskGuardForProductionOnly == false) || session.environmentTag.isHighRisk
                     if shouldGuard, let risk = intelligenceEngine.assessRisk(command: candidateCmd) {
                         pendingHighRisk = risk
-                        dismissGhost()
+                        resetIntelligenceLine()
                         return // Block Enter until user explicitly confirms!
                     }
                     lastExecutedCommand = candidateCmd
@@ -972,6 +995,11 @@ extension TerminalTabController: @preconcurrency TerminalViewDelegate {
             }
         }
 
+        sendUserInput(data)
+    }
+
+    private func sendUserInput(_ data: ArraySlice<UInt8>) {
+        appState?.recordMacroBytesIfNeeded(Data(data))
         if let candidate = cwdTracker.observeUserInput(data) {
             handleDetectedCWD(candidate)
         }

@@ -351,36 +351,8 @@ private struct PaneCellView: View {
             // Non-overlapping Slim Bottom Alert Strip (only shown when High-Risk / Typo Lint / Error Diagnosis triggers)
             if let risk = controller.pendingHighRisk {
                 Divider()
-                HStack(spacing: 10) {
-                    Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
-                        .font(.callout)
-                        .foregroundStyle(.white)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("⚠️ 高危命令拦截（\(controller.session.environmentTag.displayName)）")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("\(risk.reason)  |  \(risk.command)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button("取消 (Ctrl+C)") {
-                        controller.cancelPendingHighRiskExecution()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                    .controlSize(.mini)
-                    Button("确认执行") {
-                        controller.confirmPendingHighRiskExecution()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.black.opacity(0.45))
-                    .controlSize(.mini)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.red.opacity(0.92))
+                HighRiskConfirmationBar(controller: controller, risk: risk)
+                    .id(controller.id)
             } else if let lint = controller.lintWarning {
                 Divider()
                 HStack(spacing: 8) {
@@ -479,5 +451,100 @@ private struct PaneCellView: View {
         case .disconnected: return .gray
         case .error: return .red
         }
+    }
+}
+
+private struct HighRiskConfirmationBar: View {
+    let controller: TerminalTabController
+    let risk: HighRiskAssessment
+    @State private var keyMonitor: Any?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                details.frame(idealWidth: 320, maxWidth: .infinity, alignment: .leading)
+                actions
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                details
+                actions.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.red.opacity(0.12))
+        .overlay(alignment: .leading) { Color.red.frame(width: 4) }
+        .onAppear { [controller] in
+            // SwiftTerm's keyDown is non-open. Intercept only while this prompt is visible.
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak controller] event in
+                controller?.handleHighRiskKeyDown(event) == true ? nil : event
+            }
+        }
+        .onDisappear {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { warning }
+                VStack(alignment: .leading, spacing: 3) { warning }
+            }
+            .font(.system(size: 12))
+            Text(verbatim: risk.command)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .lineLimit(2)
+                .truncationMode(.middle)
+        }
+        .help("\(risk.reason)\n\(risk.command)")
+    }
+
+    @ViewBuilder
+    private var warning: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            Text("高危命令 · \(controller.session.environmentTag.displayName)")
+                .fontWeight(.bold)
+        }
+        Text(risk.reason)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+    }
+
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { buttons }
+            VStack(spacing: 8) { buttons }
+        }
+        .controlSize(.large)
+        .font(.system(size: 14, weight: .semibold))
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button {
+            controller.resolvePendingHighRisk(execute: false)
+        } label: {
+            Text("取消 (N)")
+                .frame(minWidth: 76, minHeight: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .help("按 N、Esc 或 Ctrl+C 取消")
+
+        Button(role: .destructive) {
+            controller.resolvePendingHighRisk(execute: true)
+        } label: {
+            Text("立即执行 (Y)")
+                .frame(minWidth: 104, minHeight: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .help("按 Y 执行当前拦截的命令")
     }
 }

@@ -35,7 +35,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MobaMacTests",
-            dependencies: ["MobaMacCore"],
+            dependencies: ["MobaMacCore", "MobaMac"],
             path: "Tests/MobaMacTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

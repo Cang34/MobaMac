@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.5.dmg`，Apple Silicon, macOS 14+）：
+前往 [GitHub Releases](https://github.com/Cang34/MobaMac/releases) 下载最新版 DMG（如 `MobaMac-1.0.6.dmg`，Apple Silicon, macOS 14+）。
 
 1. 双击打开 DMG，将 `MobaMac.app` 拖入「应用程序（`/Applications`）」。
 2. 应用目前为本地自签名，首次打开若系统提示「已损坏」或「无法验证开发者」，在终端执行以下命令清除隔离属性后再双击启动即可：
@@ -52,7 +52,7 @@ xattr -cr /Applications/MobaMac.app
 - **本地离线智能命令引擎**：
   - **行内光标后灰字补全（Fish / zsh-autosuggestions 风格）**：零遮挡直接渲染在终端光标后，按 `→` 一键采纳、按 `⌥→` 按词/路径分段采纳、按 `Esc` 隐藏；优先基于 SQLite 本机历史，并结合上下文感知的 SFTP 远端路径（如 `cd` 仅提示目录，非文件命令不乱弹文件）与高频运维词典；
   - 拼写与危险语法提示（`systmctl`、`gti`、`rm -rf/` 等）；
-  - **高危命令拦截**：对 `rm -rf /`、`rm -rf *`、`mkfs.*`、`dd of=/dev/...`、`iptables -F`、`reboot` 等在回车发送前强拦截确认；
+  - **高危命令拦截** 会在发送回车前拦截 `rm -rf /`、`rm -rf *`、`mkfs.*`、`dd of=/dev/...`、`iptables -F`、`reboot` 等命令。核对命令和环境后，在对应终端按 `Y` 或点击「立即执行」。再次回车或粘贴 `y` 不会确认。
   - **报错胶囊建议**：位于终端画布底部外侧（不遮挡命令行），自动识别 `Permission denied`（一键 `sudo`）、缺少 `netstat`/`ifconfig`、`Address already in use`、`No space left on device` 等。
 - **可选 AI 增强（默认关闭）**：支持任意 OpenAI 兼容 API 或本地 Ollama，API Key 加密存储于本机凭据库，发送日志前自动脱敏私钥/Token/密码；支持 `⌘I` 自然语言转命令（仅填入不自动执行）与选中报错一键排障。
 - **全协议扩展**：本地 Shell、SSH、**串口**（`IOKit` 自动枚举 `/dev/cu.*` + `termios`/`IOSSIOSPEED`）、**Telnet**（纯 Swift `NWConnection` RFC 854 `NAWS`/`TTYPE`/`ECHO`/`SGA`）、**VNC**（纯 Swift RFB 3.3/3.8 + CoreGraphics 标签页内原生渲染与键鼠/剪贴板同步）、**RDP**（生成 `.rdp` 唤起 macOS Windows App）。
@@ -69,6 +69,7 @@ xattr -cr /Applications/MobaMac.app
 | `⌘⇧↩` | 临时最大化 / 恢复当前分屏窗格 |
 | `⌘⇧M` | 开启 / 关闭 MultiExec 同步广播 |
 | `⌘F` | 终端内查找（支持正则） |
+| `Y` / `N`（高危确认时） | 在当前终端按 `Y` 执行，按 `N`、`Esc` 或 `Ctrl+C` 取消，字母不区分大小写 |
 | `⌘\` / `⌘⇧T` | 显示/隐藏左侧边栏 / 右侧效率抽屉 |
 | `R` / `↩`（断开时） | 会话超时或断开后直接按 `R` 或回车立即重连（连接中可用 `⌘⇧R` 强制重连） |
 | `⌘W` | 关闭当前窗格或标签 |
@@ -83,6 +84,6 @@ xattr -cr /Applications/MobaMac.app
 # 编译打包独立可双击运行的 dist/MobaMac.app
 ./scripts/build_app.sh
 
-# 同时生成安装包 dist/MobaMac-1.0.5.dmg
+# 同时生成安装包 dist/MobaMac-1.0.6.dmg
 ./scripts/build_app.sh --dmg
 ```
