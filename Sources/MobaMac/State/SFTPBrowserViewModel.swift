@@ -10,7 +10,7 @@ public enum SFTPConnectionState: Equatable {
     case error(String)
 }
 
-public enum SFTPSortField: String, CaseIterable, Identifiable {
+public enum SFTPSortField: String, CaseIterable, Identifiable, Sendable {
     case name
     case size
     case modified
@@ -29,20 +29,30 @@ public final class SFTPBrowserViewModel: ObservableObject {
     @Published public private(set) var connectionState: SFTPConnectionState = .idle
     @Published public var currentPath: String = "/"
     @Published public private(set) var homePath: String = "/"
-    @Published public private(set) var entries: [SFTPDirectoryEntry] = []
-    @Published public var sortField: SFTPSortField = .name
-    @Published public var sortAscending: Bool = true
-    @Published public var searchQuery: String = ""
+    @Published public private(set) var entries: [SFTPDirectoryEntry] = [] {
+        didSet { refreshList() }
+    }
+    @Published public var sortField: SFTPSortField = .name {
+        didSet { guard sortField != oldValue else { return }; refreshList() }
+    }
+    @Published public var sortAscending: Bool = true {
+        didSet { guard sortAscending != oldValue else { return }; refreshList() }
+    }
+    @Published public var searchQuery: String = "" {
+        didSet { guard searchQuery != oldValue else { return }; refreshList(debounce: true) }
+    }
     @Published public var selectedEntryIDs: Set<String> = []
     @Published public var autoFollowEnabled: Bool
-    @Published public var showHiddenFiles: Bool
+    @Published public var showHiddenFiles: Bool {
+        didSet { guard showHiddenFiles != oldValue else { return }; refreshList() }
+    }
     @Published public private(set) var isLoading: Bool = false
     @Published public var errorMessage: String?
 
     private let client = SFTPClient()
     private let remoteEditWatcher = RemoteEditWatcher()
     private var followTask: Task<Void, Never>?
-    private var lastAutoFollowedPath: String?
+    private var directoryTask: Task<Void, Never>?
 
     public init(
         tabId: UUID,
@@ -60,7 +70,27 @@ public final class SFTPBrowserViewModel: ObservableObject {
         self.showHiddenFiles = appState.settings.sftpShowHiddenFiles
     }
 
-    public var filteredAndSortedEntries: [SFTPDirectoryEntry] {
+    @Published public private(set) var filteredAndSortedEntries: [SFTPDirectoryEntry] = []
+    private var filterTask: Task<Void, Never>?
+
+    private func refreshList(debounce: Bool = false) {
+        filterTask?.cancel()
+        let data = entries, query = searchQuery, hidden = showHiddenFiles, field = sortField, ascending = sortAscending
+        filterTask = Task { [weak self] in
+            if debounce { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.sortedEntries(data, searchQuery: query, showHiddenFiles: hidden,
+                                   sortField: field, sortAscending: ascending)
+            }.value
+            guard !Task.isCancelled else { return }
+            self?.filteredAndSortedEntries = result
+        }
+    }
+
+    nonisolated static func sortedEntries(_ entries: [SFTPDirectoryEntry], searchQuery: String,
+                                          showHiddenFiles: Bool, sortField: SFTPSortField,
+                                          sortAscending: Bool) -> [SFTPDirectoryEntry] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = entries.filter { entry in
             if !showHiddenFiles && entry.isHidden {
@@ -77,24 +107,14 @@ public final class SFTPBrowserViewModel: ObservableObject {
             if lhs.isDirectory != rhs.isDirectory {
                 return lhs.isDirectory
             }
-            let cmp: Bool
-            switch sortField {
-            case .name:
-                cmp = lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            case .size:
-                if lhs.size == rhs.size {
-                    cmp = lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-                } else {
-                    cmp = lhs.size < rhs.size
-                }
-            case .modified:
-                if lhs.modifiedDate == rhs.modifiedDate {
-                    cmp = lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-                } else {
-                    cmp = lhs.modifiedDate < rhs.modifiedDate
-                }
+            if sortField == .size, lhs.size != rhs.size {
+                return sortAscending ? lhs.size < rhs.size : lhs.size > rhs.size
             }
-            return sortAscending ? cmp : !cmp
+            if sortField == .modified, lhs.modifiedDate != rhs.modifiedDate {
+                return sortAscending ? lhs.modifiedDate < rhs.modifiedDate : lhs.modifiedDate > rhs.modifiedDate
+            }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return sortAscending ? order == .orderedAscending : order == .orderedDescending
         }
     }
 
@@ -124,7 +144,8 @@ public final class SFTPBrowserViewModel: ObservableObject {
         let spec = sshSpec
         let env = baseEnvironment
 
-        Task { [weak self] in
+        directoryTask?.cancel()
+        directoryTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.client.connect(spec: spec, extraEnvironment: env)
@@ -139,6 +160,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
                 }
 
                 let list = try await self.client.listDirectory(startPath)
+                guard !Task.isCancelled else { return }
                 self.currentPath = startPath
                 self.entries = list
                 self.connectionState = .connected
@@ -148,6 +170,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
                 // Notify owning tab of resolved home directory for relative `cd` tracking
                 self.appState?.notifySFTPHomesResolved(tabId: self.tabId, homePath: resolvedHome, currentPath: startPath)
             } catch {
+                guard !Task.isCancelled else { return }
                 self.connectionState = .error(error.localizedDescription)
                 self.errorMessage = error.localizedDescription
                 self.isLoading = false
@@ -158,6 +181,8 @@ public final class SFTPBrowserViewModel: ObservableObject {
     public func disconnect() {
         followTask?.cancel()
         followTask = nil
+        directoryTask?.cancel()
+        filterTask?.cancel()
         remoteEditWatcher.stopAll()
         connectionState = .disconnected
         Task { [client] in
@@ -206,9 +231,10 @@ public final class SFTPBrowserViewModel: ObservableObject {
         guard case .connected = connectionState else { return }
 
         let normalized = CWDTracker.normalizePath(candidatePath)
-        guard normalized != currentPath, normalized != lastAutoFollowedPath else { return }
-
         followTask?.cancel()
+        guard normalized != currentPath else { return }
+        directoryTask?.cancel()
+        isLoading = false
         followTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let self else { return }
@@ -219,7 +245,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
                 guard attrs.isDirectory else { return }
                 let list = try await self.client.listDirectory(real)
                 guard !Task.isCancelled else { return }
-                self.lastAutoFollowedPath = real
+                self.filteredAndSortedEntries = []
                 self.currentPath = real
                 self.entries = list
                 self.selectedEntryIDs.removeAll()
@@ -232,19 +258,24 @@ public final class SFTPBrowserViewModel: ObservableObject {
 
     private func loadDirectory(_ path: String) {
         guard case .connected = connectionState else { return }
+        followTask?.cancel()
+        directoryTask?.cancel()
         isLoading = true
         errorMessage = nil
 
-        Task { [weak self] in
+        directoryTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let real = try await self.client.realpath(path)
                 let list = try await self.client.listDirectory(real)
+                guard !Task.isCancelled else { return }
+                if self.currentPath != real { self.filteredAndSortedEntries = [] }
                 self.currentPath = real
                 self.entries = list
                 self.selectedEntryIDs.removeAll()
                 self.isLoading = false
             } catch {
+                guard !Task.isCancelled else { return }
                 self.errorMessage = error.localizedDescription
                 self.isLoading = false
                 self.appState?.showToast(error.localizedDescription, style: .error)
@@ -352,7 +383,6 @@ public final class SFTPBrowserViewModel: ObservableObject {
         for url in urls {
             let fileName = url.lastPathComponent
             let remoteDest = SFTPClient.joinRemotePath(destDir, fileName)
-            let localSize = Self.computeLocalSize(url)
 
             let transfer = SFTPTransferItem(
                 sessionId: session.id,
@@ -361,23 +391,25 @@ public final class SFTPBrowserViewModel: ObservableObject {
                 localPath: url.path,
                 remotePath: remoteDest,
                 bytesTransferred: 0,
-                totalBytes: localSize,
+                totalBytes: 0,
                 status: .running
             )
             let transferId = transfer.id
             let startTime = Date()
+            let gate = ProgressGate()
 
             let task = Task { [weak self, weak appState] in
                 guard let self, let appState else { return }
                 do {
                     try await self.client.uploadItem(localURL: url, intoRemoteDirectory: destDir) { [weak appState] sent, total in
+                        guard gate.allows(sent, total) else { return }
                         let elapsed = max(0.1, Date().timeIntervalSince(startTime))
                         let speed = Double(sent) / elapsed
                         Task { @MainActor in
                             appState?.updateTransfer(
                                 id: transferId,
                                 bytesTransferred: sent,
-                                totalBytes: max(total, localSize),
+                                totalBytes: total,
                                 speed: speed
                             )
                         }
@@ -421,6 +453,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
             )
             let transferId = transfer.id
             let startTime = Date()
+            let gate = ProgressGate()
 
             let task = Task { [weak self, weak appState] in
                 guard let self, let appState else { return }
@@ -429,6 +462,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
                         remotePath: entry.fullPath,
                         toLocalURL: localDest
                     ) { [weak appState] received, total in
+                        guard gate.allows(received, total) else { return }
                         let elapsed = max(0.1, Date().timeIntervalSince(startTime))
                         let speed = Double(received) / elapsed
                         Task { @MainActor in
@@ -486,6 +520,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
             do {
                 let data = try await self.client.readFileToData(entry.fullPath, maxBytes: 4 * 1024 * 1024)
                 let source = try RemoteText(data)
+                let revision = RemoteTextRevision(original: data)
                 let doc = BuiltInEditorDocument(
                     tabId: self.tabId,
                     sessionName: self.session.name,
@@ -496,7 +531,7 @@ public final class SFTPBrowserViewModel: ObservableObject {
                     onSave: { [weak self] newText in
                         guard let self else { throw SFTPError.notConnected }
                         let outData = try source.encode(newText)
-                        try await self.client.writeData(outData, to: entry.fullPath)
+                        try await revision.save(outData, to: entry.fullPath, using: self.client)
                         await MainActor.run {
                             self.refresh()
                         }
@@ -523,7 +558,9 @@ public final class SFTPBrowserViewModel: ObservableObject {
                     sessionId: sessionId,
                     remotePath: entry.fullPath
                 )
+                let original = try await self.client.stat(entry.fullPath, followSymlinks: false)
                 try await self.client.downloadFile(remotePath: entry.fullPath, localURL: localFile)
+                let uploader = RemoteEditUploader(original: original)
 
                 let editSession = RemoteEditSession(
                     sessionName: sessionName,
@@ -532,30 +569,14 @@ public final class SFTPBrowserViewModel: ObservableObject {
                     watchDirectoryURL: watchDir
                 )
 
-                self.remoteEditWatcher.startWatching(session: editSession) { [weak self, weak appState] changedSession in
+                self.remoteEditWatcher.startWatching(session: editSession) { [weak self] changed in
                     guard let self else { return }
-                    Task { [weak self, weak appState] in
-                        guard let self else { return }
-                        do {
-                            try await self.client.uploadFile(
-                                localURL: changedSession.localURL,
-                                remotePath: changedSession.remotePath
-                            )
-                            await MainActor.run {
-                                appState?.showToast(
-                                    "已自动回传 \(changedSession.localURL.lastPathComponent) 到 \(changedSession.sessionName)",
-                                    style: .success
-                                )
-                                self.refresh()
-                            }
-                        } catch {
-                            await MainActor.run {
-                                appState?.showToast(
-                                    "自动回传 \(changedSession.localURL.lastPathComponent) 失败：\(error.localizedDescription)",
-                                    style: .error
-                                )
-                            }
+                    do {
+                        if try await uploader.upload(changed, using: self.client) {
+                            await self.didUploadEdit(changed)
                         }
+                    } catch {
+                        await self.appState?.showToast("回传失败，本地文件已保留。\(error.localizedDescription)", style: .error)
                     }
                 }
 
@@ -565,6 +586,11 @@ public final class SFTPBrowserViewModel: ObservableObject {
                 appState.showToast("打开远程文件失败：\(error.localizedDescription)", style: .error)
             }
         }
+    }
+
+    private func didUploadEdit(_ change: RemoteEditSession) {
+        appState?.showToast("已自动回传 \(change.localURL.lastPathComponent) 到 \(change.sessionName)", style: .success)
+        if currentPath == (change.remotePath as NSString).deletingLastPathComponent { refresh() }
     }
 
     private static func launchExternalEditor(for fileURL: URL, settings: AppSettings) {
@@ -599,23 +625,18 @@ public final class SFTPBrowserViewModel: ObservableObject {
         }
     }
 
-    private static func computeLocalSize(_ url: URL) -> Int64 {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
-        if !isDir.boolValue {
-            let attrs = try? fm.attributesOfItem(atPath: url.path)
-            return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+}
+
+// Keep progress traffic off the main actor between UI refreshes.
+private final class ProgressGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: TimeInterval = 0
+    func allows(_ done: Int64, _ total: Int64) -> Bool {
+        lock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard done >= total || now - last >= 0.1 else { return false }
+            last = now
+            return true
         }
-        var total: Int64 = 0
-        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
-            for case let fileURL as URL in enumerator {
-                if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-                   values.isRegularFile == true {
-                    total += Int64(values.fileSize ?? 0)
-                }
-            }
-        }
-        return total
     }
 }

@@ -7,6 +7,9 @@ public actor SFTPClient {
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutReadSource: DispatchSourceRead?
+    private var readerTask: Task<Void, Never>?
+    private let windowSize: Int
+    private static let chunkSize = 65536
     private var stderrReadSource: DispatchSourceRead?
 
     private let ioQueue = DispatchQueue(label: "com.mobamac.sftp.io")
@@ -22,7 +25,9 @@ public actor SFTPClient {
     public private(set) var isConnected: Bool = false
     public private(set) var negotiatedVersion: UInt32 = 0
 
-    public init() {}
+    public init(windowSize: Int = 8) {
+        self.windowSize = min(16, max(1, windowSize))
+    }
 
     deinit {
         stdoutReadSource?.cancel()
@@ -83,13 +88,24 @@ public actor SFTPClient {
         var noSigPipe: Int32 = 1
         _ = fcntl(stdinFD, F_SETNOSIGPIPE, &noSigPipe)
 
+        // A single consumer preserves byte order even if several reads complete together.
+        let connection = connectionID
+        let (chunks, emitter) = AsyncStream<(Data, Bool)>.makeStream()
+        readerTask = Task { [weak self] in
+            for await (chunk, eof) in chunks {
+                guard let self, !Task.isCancelled else { return }
+                await self.handleStdoutChunk(chunk, isEOF: eof, connection: connection)
+                if eof { return }
+            }
+        }
+
         // Setup async non-blocking stdout reader
         let stdoutFD = stdoutPipe.fileHandleForReading.fileDescriptor
         let stdoutFlags = fcntl(stdoutFD, F_GETFL)
         _ = fcntl(stdoutFD, F_SETFL, stdoutFlags | O_NONBLOCK)
 
         let outSource = DispatchSource.makeReadSource(fileDescriptor: stdoutFD, queue: ioQueue)
-        outSource.setEventHandler { [weak self] in
+        outSource.setEventHandler {
             var chunk = [UInt8](repeating: 0, count: 65536)
             var collected = Data()
             while true {
@@ -97,21 +113,22 @@ public actor SFTPClient {
                 if n > 0 {
                     collected.append(contentsOf: chunk[0..<n])
                 } else if n == 0 {
-                    Task { await self?.handleStdoutChunk(collected, isEOF: true) }
+                    emitter.yield((collected, true))
                     return
                 } else {
                     if errno == EAGAIN || errno == EWOULDBLOCK {
                         break
                     }
-                    Task { await self?.handleStdoutChunk(collected, isEOF: true) }
+                    emitter.yield((collected, true))
                     return
                 }
             }
             if !collected.isEmpty {
-                Task { await self?.handleStdoutChunk(collected, isEOF: false) }
+                emitter.yield((collected, false))
             }
         }
         outSource.setCancelHandler {
+            emitter.finish()
             try? stdoutPipe.fileHandleForReading.close()
         }
         self.stdoutReadSource = outSource
@@ -151,6 +168,7 @@ public actor SFTPClient {
             self.writeFrame(packet)
         }
 
+        guard connection == connectionID else { throw SFTPError.notConnected }
         self.negotiatedVersion = version
         self.isConnected = true
     }
@@ -158,6 +176,8 @@ public actor SFTPClient {
     public func disconnect() {
         connectionID = UUID()
         supportsAtomicReplace = false
+        readerTask?.cancel()
+        readerTask = nil
         isConnected = false
         stdoutReadSource?.cancel()
         stdoutReadSource = nil
@@ -186,7 +206,8 @@ public actor SFTPClient {
         }
     }
 
-    private func handleStdoutChunk(_ data: Data, isEOF: Bool) {
+    private func handleStdoutChunk(_ data: Data, isEOF: Bool, connection: UUID) {
+        guard connection == connectionID else { return }
         if !data.isEmpty {
             incomingBuffer.append(data)
             drainPackets()
@@ -537,10 +558,16 @@ public actor SFTPClient {
     }
 
     // Only the final rename touches the destination. Never emulate overwrite by unlinking it.
-    private func stagedWrite(to path: String, size: UInt64, body: (Data) async throws -> Void) async throws {
+    private func stagedWrite(to path: String, size: UInt64, expected: SFTPFileAttributes? = nil, body: (Data) async throws -> Void) async throws {
         let connection = connectionID
         try checkTransfer(connection)
         let original = try await metadata(at: path)
+        if var expected {
+            expected.atime = nil
+            guard original == expected else {
+                throw SFTPError.protocolError("远端文件已被修改，未覆盖。请保留本地副本并重新打开远端文件")
+            }
+        }
         if let original {
             guard original.isRegularFile, supportsAtomicReplace else {
                 throw SFTPError.protocolError("无法安全替换远端目标，请另存为新文件。原件已保留")
@@ -588,9 +615,9 @@ public actor SFTPClient {
         }
     }
 
-    public func writeData(_ data: Data, to remotePath: String) async throws {
+    public func writeData(_ data: Data, to remotePath: String, expected: SFTPFileAttributes? = nil) async throws {
         let connection = connectionID
-        try await stagedWrite(to: remotePath, size: UInt64(data.count)) { handle in
+        try await stagedWrite(to: remotePath, size: UInt64(data.count), expected: expected) { handle in
             for offset in stride(from: 0, to: data.count, by: 32768) {
                 try checkTransfer(connection)
                 let chunk = Data(data.dropFirst(offset).prefix(32768))
@@ -626,22 +653,8 @@ public actor SFTPClient {
         let handle = try await openFile(path: remotePath, flags: [.read])
         var needsClose = true
         do {
-            var offset: UInt64 = 0
-            readLoop: while true {
-                try checkTransfer(connection)
-                let response = try await sendRequest {
-                    SFTPPacketBuilder.makeRead(requestId: $0, handle: handle, offset: offset, length: 65536)
-                }
-                switch response {
-                case .data(_, let payload) where !payload.isEmpty:
-                    try output.write(contentsOf: payload)
-                    offset += UInt64(payload.count)
-                    progress?(Int64(offset), max(total, Int64(offset)))
-                case .data, .status(_, .eof, _): break readLoop
-                case .status(_, let code, let msg): throw SFTPError.status(code: code, message: msg)
-                default: throw SFTPError.protocolError("Unexpected response to READ")
-                }
-            }
+            let offset = try await readChunks(handle, size: attrs.size, output: output,
+                                              connection: connection, progress: progress)
             try checkTransfer(connection)
             needsClose = false
             try await closeHandle(handle)
@@ -670,7 +683,7 @@ public actor SFTPClient {
     }
 
     public func uploadFile(
-        localURL: URL, remotePath: String,
+        localURL: URL, remotePath: String, expected: SFTPFileAttributes? = nil,
         progress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let connection = connectionID
@@ -679,16 +692,95 @@ public actor SFTPClient {
         let size = try input.seekToEnd()
         try input.seek(toOffset: 0)
         progress?(0, Int64(clamping: size))
-        try await stagedWrite(to: remotePath, size: size) { handle in
-            var offset: UInt64 = 0
-            while let chunk = try input.read(upToCount: 65536), !chunk.isEmpty {
+        try await stagedWrite(to: remotePath, size: size, expected: expected) { handle in
+            try await writeChunks(input, handle: handle, size: size, connection: connection, progress: progress)
+        }
+    }
+
+    private func readBlock(_ handle: Data, offset: UInt64, length: Int, connection: UUID) async throws -> Data {
+        var result = Data()
+        while result.count < length {
+            try checkTransfer(connection)
+            let response = try await sendRequest {
+                SFTPPacketBuilder.makeRead(requestId: $0, handle: handle,
+                    offset: offset + UInt64(result.count), length: UInt32(length - result.count))
+            }
+            switch response {
+            case .data(_, let payload) where !payload.isEmpty:
+                guard payload.count <= length - result.count else { throw SFTPError.protocolError("读取块长度异常") }
+                result.append(payload)
+            case .data, .status(_, .eof, _): return result
+            case .status(_, let code, let msg): throw SFTPError.status(code: code, message: msg)
+            default: throw SFTPError.protocolError("Unexpected response to READ")
+            }
+        }
+        return result
+    }
+
+    private func readChunks(_ handle: Data, size: UInt64?, output: FileHandle, connection: UUID,
+                            progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> UInt64 {
+        let limit = size ?? UInt64.max
+        var next: UInt64 = 0
+        var done: UInt64 = 0
+        try await withThrowingTaskGroup(of: (UInt64, Data).self) { group in
+            var pending = 0
+            while next < limit || pending > 0 {
                 try checkTransfer(connection)
-                let response = try await sendRequest {
-                    SFTPPacketBuilder.makeWrite(requestId: $0, handle: handle, offset: offset, data: chunk)
+                while pending < (size == nil ? 1 : windowSize), next < limit {
+                    let start = next
+                    let length = Int(min(UInt64(Self.chunkSize), limit - start))
+                    group.addTask {
+                        (start, try await self.readBlock(handle, offset: start, length: length, connection: connection))
+                    }
+                    next += UInt64(length)
+                    pending += 1
                 }
-                try expectOK(response)
-                offset += UInt64(chunk.count)
-                progress?(Int64(offset), Int64(clamping: size))
+                guard let (start, chunk) = try await group.next() else { break }
+                pending -= 1
+                try checkTransfer(connection)
+                try output.seek(toOffset: start)
+                try output.write(contentsOf: chunk)
+                done += UInt64(chunk.count)
+                progress?(Int64(clamping: done), Int64(clamping: size ?? done))
+                if size == nil, chunk.count < Self.chunkSize { break }
+            }
+        }
+        return done
+    }
+
+    private func writeBlock(_ chunk: Data, handle: Data, offset: UInt64, connection: UUID) async throws {
+        try checkTransfer(connection)
+        let response = try await sendRequest {
+            SFTPPacketBuilder.makeWrite(requestId: $0, handle: handle, offset: offset, data: chunk)
+        }
+        try expectOK(response)
+    }
+
+    private func writeChunks(_ input: FileHandle, handle: Data, size: UInt64, connection: UUID,
+                             progress: (@Sendable (Int64, Int64) -> Void)?) async throws {
+        var done: UInt64 = 0
+        var next: UInt64 = 0
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            var pending = 0
+            while next < size || pending > 0 {
+                try checkTransfer(connection)
+                while pending < windowSize, next < size {
+                    let start = next
+                    let length = Int(min(UInt64(Self.chunkSize), size - start))
+                    guard let chunk = try input.read(upToCount: length), !chunk.isEmpty else {
+                        throw SFTPError.protocolError("上传期间本地文件变短，已取消替换")
+                    }
+                    group.addTask {
+                        try await self.writeBlock(chunk, handle: handle, offset: start, connection: connection)
+                        return chunk.count
+                    }
+                    pending += 1
+                    next += UInt64(chunk.count)
+                }
+                guard let count = try await group.next() else { break }
+                pending -= 1
+                done += UInt64(count)
+                progress?(Int64(clamping: done), Int64(clamping: size))
             }
         }
     }

@@ -856,6 +856,7 @@ public final class AppState: ObservableObject {
 
     public func updateTransfer(id: UUID, bytesTransferred: Int64, totalBytes: Int64, speed: Double) {
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
+        guard transfers[idx].isActive, bytesTransferred >= transfers[idx].bytesTransferred else { return }
         transfers[idx].bytesTransferred = bytesTransferred
         transfers[idx].totalBytes = totalBytes
         transfers[idx].bytesPerSecond = speed

@@ -34,7 +34,7 @@ struct HomeDashboardView: View {
                             HStack(spacing: 8) {
                                 Text("MobaMac")
                                     .font(.system(size: 22, weight: .bold))
-                                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.7")")
+                                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8")")
                                     .font(.caption.monospaced().weight(.medium))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)

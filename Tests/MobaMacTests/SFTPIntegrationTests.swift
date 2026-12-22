@@ -221,3 +221,42 @@ extension SFTPIntegrationTests {
         #expect(throws: SFTPError.self) { try RemoteText(Data([0, 1])) }
     }
 }
+
+extension SFTPIntegrationTests {
+    @Test("Pipelined transfers preserve offsets including a partial final block", arguments: [1, 8])
+    func pipeline(window: Int) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = SFTPClient(windowSize: window)
+        try await client.connectExecutable(executable: "/usr/libexec/sftp-server")
+        let src = dir.appendingPathComponent("src")
+        let remote = dir.appendingPathComponent("remote")
+        let dst = dir.appendingPathComponent("dst")
+        var data = Data()
+        for i in 0..<40 { data.append(Data(repeating: UInt8(i), count: 65536)) }
+        data.append(contentsOf: [7, 5, 2])
+        try data.write(to: src)
+        try await client.uploadFile(localURL: src, remotePath: remote.path)
+        try await client.downloadFile(remotePath: remote.path, localURL: dst)
+        #expect(try Data(contentsOf: dst) == data)
+        await client.disconnect()
+    }
+
+    @Test("Editor rejects same-size changes made by another writer and advances its own baseline")
+    func conflict() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let client = SFTPClient()
+        try await client.connectExecutable(executable: "/usr/libexec/sftp-server")
+        let a = Data("AAA".utf8), b = Data("BBB".utf8), c = Data("CCC".utf8)
+        try a.write(to: url)
+        let revision = RemoteTextRevision(original: a)
+        try await revision.save(b, to: url.path, using: client)
+        try await revision.save(c, to: url.path, using: client)
+        try b.write(to: url)
+        await #expect(throws: SFTPError.self) { try await revision.save(a, to: url.path, using: client) }
+        #expect(try Data(contentsOf: url) == b)
+        await client.disconnect()
+    }
+}
